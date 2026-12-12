@@ -12,9 +12,19 @@ android {
         applicationId = "bg.pdftospeech"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+        ndk {
+            // The speech runtime ships native code per processor type; phones are ARM.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            // -PemulatorAbi adds the processor type of desktop emulators, for running the device tests.
+            if (project.hasProperty("emulatorAbi")) abiFilters += "x86_64"
+        }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+
+    // The neural voice models, downloaded by the root project's downloadBgmttsModels task.
+    sourceSets["main"].assets.srcDir(rootProject.layout.projectDirectory.dir("models"))
 
     buildTypes {
         release {
@@ -48,6 +58,14 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation(project(":bgmtts"))
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:${rootProject.extra["onnxVersion"]}")
 
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+}
+
+tasks.named("preBuild") {
+    dependsOn(rootProject.tasks.named("downloadBgmttsModels"))
 }

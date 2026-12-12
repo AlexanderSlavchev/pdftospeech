@@ -41,9 +41,13 @@ class AndroidTtsEngine(context: Context, private val preferredVoice: String?) : 
             return
         }
         val bulgarian = bulgarianVoices()
-        _voices.value = bulgarian.mapIndexed { index, voice ->
-            val kind = if (voice.isNetworkConnectionRequired) "онлайн" else "офлайн"
-            VoiceOption(voice.name, "Глас ${index + 1} ($kind)")
+        _voices.value = if (bulgarian.isEmpty()) {
+            listOf(VoiceOption(DEFAULT_VOICE, "Системен глас"))
+        } else {
+            bulgarian.mapIndexed { index, voice ->
+                val kind = if (voice.isNetworkConnectionRequired) "онлайн" else "офлайн"
+                VoiceOption(voice.name, "Системен глас ${index + 1} ($kind)")
+            }
         }
         bulgarian.firstOrNull { it.name == preferredVoice }?.let { tts.voice = it }
         tts.setSpeechRate(rate)
@@ -108,7 +112,9 @@ class AndroidTtsEngine(context: Context, private val preferredVoice: String?) : 
         tts.shutdown()
     }
 
-    private companion object {
-        val BULGARIAN: Locale = Locale.forLanguageTag("bg-BG")
+    companion object {
+        /** Stands for "whatever Bulgarian voice the system engine picks" when it lists none by name. */
+        const val DEFAULT_VOICE = ""
+        private val BULGARIAN: Locale = Locale.forLanguageTag("bg-BG")
     }
 }

@@ -11,6 +11,7 @@ import bg.pdftospeech.data.Library
 import bg.pdftospeech.pdf.PdfTextExtractor
 import bg.pdftospeech.text.Sentence
 import bg.pdftospeech.tts.AndroidTtsEngine
+import bg.pdftospeech.tts.BgmttsEngine
 import bg.pdftospeech.tts.EngineStatus
 import bg.pdftospeech.tts.SpeechEngine
 import bg.pdftospeech.tts.SpeechListener
@@ -56,37 +57,53 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
     private val _rate = MutableStateFlow(library.speechRate)
     val rate: StateFlow<Float> = _rate
 
-    private val _voice = MutableStateFlow(library.voiceName)
-    val voice: StateFlow<String?> = _voice
+    /** Selected voice: "neural:<id>" for the built-in neural voices, "system:<name>" for the phone's own. */
+    private val _voice = MutableStateFlow(library.voiceName?.takeIf { it.startsWith(NEURAL) || it.startsWith(SYSTEM) } ?: DEFAULT_VOICE)
+    val voice: StateFlow<String> = _voice
 
-    private var engine: SpeechEngine? = null
-    private var engineJobs: List<Job> = emptyList()
+    private val neuralEngine = BgmttsEngine(app)
+    private var systemEngine: SpeechEngine? = null
+    private var systemJobs: List<Job> = emptyList()
     private var loadJob: Job? = null
 
     /** Index of the last sentence handed to the engine. */
     private var queuedUpTo = -1
 
+    private val usesNeural: Boolean get() = _voice.value.startsWith(NEURAL)
+    private val engine: SpeechEngine? get() = if (usesNeural) neuralEngine else systemEngine
+
     init {
-        startEngine()
+        neuralEngine.listener = this
+        neuralEngine.setRate(_rate.value)
+        neuralEngine.setVoice(_voice.value.removePrefix(NEURAL))
+        if (usesNeural) neuralEngine.ensureLoaded()
+        viewModelScope.launch { neuralEngine.status.collect { refreshEngineState() } }
+        startSystemEngine()
     }
 
-    private fun startEngine() {
-        engineJobs.forEach { it.cancel() }
-        engine?.release()
-        val created = AndroidTtsEngine(getApplication(), library.voiceName)
+    private fun startSystemEngine() {
+        systemJobs.forEach { it.cancel() }
+        systemEngine?.release()
+        val created = AndroidTtsEngine(getApplication(), _voice.value.takeIf { it.startsWith(SYSTEM) }?.removePrefix(SYSTEM))
         created.listener = this
         created.setRate(_rate.value)
-        engine = created
-        engineJobs = listOf(
-            viewModelScope.launch { created.status.collect { _engineStatus.value = it } },
-            viewModelScope.launch { created.voices.collect { _voices.value = it } },
+        systemEngine = created
+        systemJobs = listOf(
+            viewModelScope.launch { created.status.collect { refreshEngineState() } },
+            viewModelScope.launch { created.voices.collect { refreshEngineState() } },
         )
     }
 
-    /** Called when the app returns to the foreground: the user may have just installed a voice. */
+    private fun refreshEngineState() {
+        _voices.value = neuralEngine.voices.value.map { it.copy(id = NEURAL + it.id) } +
+            systemEngine?.voices?.value.orEmpty().map { it.copy(id = SYSTEM + it.id) }
+        _engineStatus.value = engine?.status?.value ?: EngineStatus.INITIALIZING
+    }
+
+    /** Called when the app returns to the foreground: the user may have just installed a system voice. */
     fun retryEngineIfNeeded() {
-        val status = _engineStatus.value
-        if (status == EngineStatus.NO_BULGARIAN_VOICE || status == EngineStatus.FAILED) startEngine()
+        val status = systemEngine?.status?.value
+        if (status == EngineStatus.NO_BULGARIAN_VOICE || status == EngineStatus.FAILED) startSystemEngine()
     }
 
     fun openBook(uri: Uri) {
@@ -183,7 +200,8 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
     fun setRate(rate: Float) {
         _rate.value = rate
         library.speechRate = rate
-        engine?.setRate(rate)
+        neuralEngine.setRate(rate)
+        systemEngine?.setRate(rate)
     }
 
     /** Applies a new rate to the sentence being spoken (the slider calls this when released). */
@@ -192,10 +210,18 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
     }
 
     fun setVoice(id: String) {
+        val wasPlaying = _state.value.playing
+        pause() // stops the engine that is speaking now, which may not be the one chosen next
         _voice.value = id
         library.voiceName = id
-        engine?.setVoice(id)
-        restartCurrentIfPlaying()
+        if (usesNeural) {
+            neuralEngine.setVoice(id.removePrefix(NEURAL))
+            neuralEngine.ensureLoaded()
+        } else {
+            systemEngine?.setVoice(id.removePrefix(SYSTEM))
+        }
+        refreshEngineState()
+        if (wasPlaying) play()
     }
 
     private fun queueAhead(speaking: Int) {
@@ -244,7 +270,14 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
     }
 
     override fun onCleared() {
-        engine?.release()
-        engine = null
+        neuralEngine.release()
+        systemEngine?.release()
+        systemEngine = null
+    }
+
+    companion object {
+        const val NEURAL = "neural:"
+        const val SYSTEM = "system:"
+        private const val DEFAULT_VOICE = NEURAL + BgmttsEngine.WOMAN
     }
 }

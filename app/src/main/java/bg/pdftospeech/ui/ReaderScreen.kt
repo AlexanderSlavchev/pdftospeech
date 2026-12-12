@@ -26,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,6 +43,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -86,20 +86,16 @@ fun ReaderScreen(viewModel: ReaderViewModel, state: ReaderState) {
                     }
                 },
                 actions = {
-                    if (voices.size > 1) {
-                        IconButton(onClick = { menuOpen = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "Избор на глас")
-                        }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            voices.forEach { voice ->
-                                DropdownMenuItem(
-                                    text = { Text(if (voice.id == selectedVoice) "✓ ${voice.label}" else voice.label) },
-                                    onClick = {
-                                        menuOpen = false
-                                        viewModel.setVoice(voice.id)
-                                    },
-                                )
-                            }
+                    TextButton(onClick = { menuOpen = true }) { Text("Глас") }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        voices.forEach { voice ->
+                            DropdownMenuItem(
+                                text = { Text(if (voice.id == selectedVoice) "✓ ${voice.label}" else voice.label) },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.setVoice(voice.id)
+                                },
+                            )
                         }
                     }
                 },
@@ -117,7 +113,7 @@ fun ReaderScreen(viewModel: ReaderViewModel, state: ReaderState) {
                 )
                 else -> Column {
                     if (engineStatus == EngineStatus.NO_BULGARIAN_VOICE || engineStatus == EngineStatus.FAILED) {
-                        VoiceMissingCard(engineStatus)
+                        VoiceMissingCard(engineStatus, systemVoice = selectedVoice.startsWith(ReaderViewModel.SYSTEM))
                     }
                     state.error?.let {
                         Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
@@ -167,7 +163,10 @@ private fun PlayerBar(viewModel: ReaderViewModel, state: ReaderState, engineStat
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Страница $page", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (engineStatus == EngineStatus.INITIALIZING) "Гласът се зарежда…" else "Страница $page",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 Text("${(progress * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
             }
             Row(
@@ -250,7 +249,7 @@ private fun Message(text: String) {
 }
 
 @Composable
-private fun VoiceMissingCard(status: EngineStatus) {
+private fun VoiceMissingCard(status: EngineStatus, systemVoice: Boolean) {
     val context = LocalContext.current
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
@@ -259,11 +258,16 @@ private fun VoiceMissingCard(status: EngineStatus) {
         modifier = Modifier.fillMaxWidth().padding(12.dp),
     ) {
         Column(Modifier.padding(16.dp)) {
+            if (!systemVoice) {
+                Text("Този глас не можа да се зареди на телефона. Изберете друг от „Глас“ горе вдясно.")
+                return@Column
+            }
             Text(
                 if (status == EngineStatus.NO_BULGARIAN_VOICE) {
-                    "На телефона няма инсталиран български глас. Изтеглете го от настройките за синтез на реч и се върнете тук."
+                    "На телефона няма инсталиран български системен глас. Изтеглете го от настройките за синтез на реч " +
+                        "или изберете друг от „Глас“ горе вдясно."
                 } else {
-                    "Синтезът на реч не можа да се стартира. Проверете дали има инсталирана услуга за синтез на реч."
+                    "Системният синтез на реч не можа да се стартира. Изберете друг глас от „Глас“ горе вдясно."
                 }
             )
             Spacer(Modifier.height(12.dp))

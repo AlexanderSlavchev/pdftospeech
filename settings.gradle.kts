@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "pdftospeech"
-include(":app")
+include(":app", ":bgmtts")
