@@ -1,5 +1,6 @@
 package bg.pdftospeech
 
+import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import bg.pdftospeech.bgmtts.Bgmtts
@@ -19,7 +20,7 @@ class NeuralVoiceTest {
     private fun load(): Bgmtts {
         val assets = InstrumentationRegistry.getInstrumentation().targetContext.assets
         fun asset(name: String) = assets.open("bgmtts/$name").use { it.readBytes() }
-        return Bgmtts(asset("text.int8.onnx"), asset("decoder.int8.onnx"), asset("stress_small.onnx"))
+        return Bgmtts(asset("text.int8.onnx"), asset("decoder.int8.onnx"), asset("stress_small.onnx"), threads = 1)
     }
 
     @Test
@@ -45,15 +46,22 @@ class NeuralVoiceTest {
                 "за Хѐнри о̀сми, ко̀йто е живя̀л през деветна̀йсти век, то̀ест до̀ста отда̀вна. Имена̀ като̀ nvidia, Netflix и OpenAI " +
                 "се чета̀т почтѝ ка̀кто ги ка̀зваме. на̀то и бе де жѐ."
             assertEquals(nfd(expected), nfd(tts.stressText(text)))
+            step("mixed example matches")
 
             val audio = tts.synthesize("Добър ден! Това е проба на гласа.", Bgmtts.Voice.WOMAN)
             val seconds = audio.size / Bgmtts.SAMPLE_RATE.toDouble()
             assertTrue("duration $seconds", seconds in 2.0..8.0)
             assertTrue("silent", audio.maxOf { kotlin.math.abs(it) } > 0.1f)
+            step("synthesized $seconds s")
             for (odd in listOf("?", "café déjà vu", "Ctrl+C и 2+2=4", "ЫЭЁ", "😀 ok", "0888 123 456")) {
                 tts.synthesize(odd, Bgmtts.Voice.MAN)
+                step("odd input ok: $odd")
             }
         }
+    }
+
+    private fun step(message: String) {
+        Log.i("NeuralVoiceTest", message)
     }
 
     private fun nfd(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD)

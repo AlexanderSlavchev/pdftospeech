@@ -13,13 +13,18 @@ class TextProcessingTest {
     }
 
     @Test
+    fun joinsWordsBrokenWithATypographicHyphen() {
+        assertEquals("слънцето изгрява над планината.", TextCleaner.cleanPage("слънцето изгрява над плани\u2010\nната."))
+    }
+
+    @Test
     fun keepsHyphenAfterPoAndNai() {
         assertEquals("Той беше по-добър и най-силен.", TextCleaner.cleanPage("Той беше по-\nдобър и най-\nсилен."))
     }
 
     @Test
     fun removesSoftHyphenAtLineEnd() {
-        assertEquals("книгата", TextCleaner.cleanPage("кни­\nгата"))
+        assertEquals("книгата", TextCleaner.cleanPage("кни\u00AD\nгата"))
     }
 
     @Test

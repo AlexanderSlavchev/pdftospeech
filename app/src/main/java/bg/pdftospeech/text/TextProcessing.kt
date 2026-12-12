@@ -9,7 +9,10 @@ data class Sentence(val text: String, val page: Int)
  */
 object TextCleaner {
     private val pageNumberLine = Regex("""^[\s\-–—.]*\d{1,4}[\s\-–—.]*$""")
-    private const val SOFT_HYPHEN = '­'
+    private const val SOFT_HYPHEN = '\u00AD'
+
+    /** Hyphen-minus and the typographic hyphens that typesetting programs put at a line break. */
+    private const val LINE_HYPHENS = "-\u2010\u2011"
 
     /** Prefixes that keep their hyphen in Bulgarian ("по-добре", "най-много"). */
     private val hyphenKeepingPrefixes = setOf("по", "най")
@@ -39,7 +42,7 @@ object TextCleaner {
         val continuesWord = next[0].isLetter() && next[0].isLowerCase()
         if (last == SOFT_HYPHEN && continuesWord) {
             out.setLength(out.length - 1)
-        } else if (last == '-' && continuesWord && out.length >= 2 && out[out.length - 2].isLetter()) {
+        } else if (last in LINE_HYPHENS && continuesWord && out.length >= 2 && out[out.length - 2].isLetter()) {
             val wordStart = out.lastIndexOfAny(charArrayOf(' ', '\n'), out.length - 2) + 1
             val prefix = out.substring(wordStart, out.length - 1).lowercase()
             if (prefix !in hyphenKeepingPrefixes) out.setLength(out.length - 1)
