@@ -10,6 +10,9 @@ import bg.pdftospeech.bgmtts.PyRe.start
  * A Kotlin port of the normalizer of bgmtts 0.3.2 (MIT, see resources/bgmtts/LICENSE).
  */
 internal class Normalizer(private val data: BgData) {
+    /** Read note and chord names (C#, Am7) and ratios (4:1) the way musicians say them. */
+    @Volatile
+    var musicTerms: Boolean = true
 
     private class Unit3(val sing: String, val plur: String, val g: Char)
 
@@ -468,7 +471,8 @@ internal class Normalizer(private val data: BgData) {
 
     private fun expandPart(p: String): String {
         if (p.startsWith("[en]")) return p
-        return spokenNumbers(expandBg(compoundRe.replace(p) { splitCompound(it.value) }))
+        val terms = AudioTerms.expand(p, musicTerms)
+        return spokenNumbers(expandBg(compoundRe.replace(terms) { splitCompound(it.value) }))
     }
 
     companion object {
@@ -490,7 +494,13 @@ internal class Normalizer(private val data: BgData) {
             'J' to "джей", 'K' to "кей", 'L' to "ел", 'M' to "ем", 'N' to "ен", 'O' to "о", 'P' to "пи", 'Q' to "кю", 'R' to "ар",
             'S' to "ес", 'T' to "ти", 'U' to "ю", 'V' to "ви", 'W' to "да̀бълю", 'X' to "екс", 'Y' to "уа̀й", 'Z' to "зет",
         )
-        private val LATIN_ACRONYMS = mapOf("OK" to "окѐй")
+        private val LATIN_ACRONYMS = mapOf(
+            "OK" to "окѐй",
+            // Read as words by the people who use them, not letter by letter.
+            "WAV" to "уе\u0300йв", "FLAC" to "флак", "DAW" to "да\u0300у", "LUFS" to "луфс", "AIFF" to "ейф", "OGG" to "ог",
+            "DAC" to "дак", "MIDI" to "ми\u0300ди", "DJ" to "дидже\u0300й", "MP3" to "ем пе три", "MP4" to "ем пе че\u0300тири",
+            "FX" to "ефе\u0300кти", "ASIO" to "а\u0300зио", "SMPTE" to "си\u0300мпти",
+        )
         private val LATIN_CAPS_WORDS = setOf(
             "STOP", "SALE", "HELP", "WOW", "LOVE", "GAME", "OVER", "FREE", "OPEN", "CLOSED", "EXIT", "BOSS", "PUSH", "PULL",
             "YES", "NEW", "HELLO", "THE", "END", "SORRY", "PLEASE", "POLICE", "TAXI", "HOTEL",
@@ -517,6 +527,10 @@ internal class Normalizer(private val data: BgData) {
         private val M3 = Unit3("кубичен метър", "кубични метра", 'm')
         private val CM3 = Unit3("кубичен сантиметър", "кубични сантиметра", 'm')
         private val KMH = Unit3("километър в час", "километра в час", 'm')
+        private val HZ = Unit3("херц", "херца", 'm')
+        private val KHZ = Unit3("килохерц", "килохерца", 'm')
+        private val DB = Unit3("децибел", "децибела", 'm')
+        private val MSEC = Unit3("милисекунда", "милисекунди", 'f')
         private val MS = Unit3("метър в секунда", "метра в секунда", 'm')
         private val GR = Unit3("грам", "грама", 'm')
         private val KW = Unit3("киловат", "киловата", 'm')
@@ -540,6 +554,17 @@ internal class Normalizer(private val data: BgData) {
             "гр." to GR, "гр" to GR, "мг" to Unit3("милиграм", "милиграма", 'm'),
             "ха" to Unit3("хектар", "хектара", 'm'), "дка" to Unit3("декар", "декара", 'm'),
             "кВт" to KW, "kW" to KW, "кВтч" to KWH, "kWh" to KWH, "сек." to Unit3("секунда", "секунди", 'f'),
+            // Sound: AudioTerms brings every spelling of these to the one written here.
+            "Hz" to HZ, "kHz" to KHZ, "MHz" to Unit3("мегахерц", "мегахерца", 'm'), "GHz" to Unit3("гигахерц", "гигахерца", 'm'),
+            "dB" to DB, "dBFS" to Unit3("децибел фул скейл", "децибела фул скейл", 'm'),
+            "dBTP" to Unit3("децибел тру пийк", "децибела тру пийк", 'm'),
+            "dBu" to Unit3("ди би ю", "ди би ю", 'n'), "dBV" to Unit3("ди би ви", "ди би ви", 'n'),
+            "dBA" to Unit3("децибел А", "децибела А", 'm'), "LUFS" to Unit3("луфс", "луфс", 'm'),
+            "BPM" to Unit3("удар в минута", "удара в минута", 'm'), "ms" to MSEC, "bit" to Unit3("бит", "бита", 'm'),
+            "kbps" to Unit3("килобит в секунда", "килобита в секунда", 'm'),
+            "Mbps" to Unit3("мегабит в секунда", "мегабита в секунда", 'm'),
+            "Ω" to Unit3("ом", "ома", 'm'), "kΩ" to Unit3("килоом", "килоома", 'm'),
+            "mV" to Unit3("миливолт", "миливолта", 'm'), "mW" to Unit3("миливат", "миливата", 'm'),
         )
 
         /** Unit written without a number -> (singular, plural). */
@@ -554,6 +579,7 @@ internal class Normalizer(private val data: BgData) {
                 "метри в секунда" to listOf("м/с", "м/сек"),
                 "киловати" to listOf("кВт", "kW"),
                 "киловатчаса" to listOf("кВтч", "kWh"),
+                "херци" to listOf("Hz"), "килохерци" to listOf("kHz"), "децибели" to listOf("dB"), "милисекунди" to listOf("ms"),
             )
             for ((plural, units) in groups) for (u in units) put(u, UNIT.getValue(u).sing to plural)
         }

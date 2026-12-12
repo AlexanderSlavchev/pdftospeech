@@ -142,30 +142,14 @@ internal class TextFrontend(private val data: BgData, private val normalizer: No
 
     // ------------------------------------------------------------------ Latin-script words
 
-    private val caps = Regex("[A-Z]{2,5}")
-    private val camelSplit = re("(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\\d)|(?<=\\d)(?=[A-Za-z])")
-    private val combining = Regex("\\p{M}+")
+    private val english = English(data) { normalizer.spellLatin(it) }
 
-    private fun translit(s: String): String {
-        var t = combining.replace(UnicodeNormalizer.normalize(s.lowercase(), UnicodeNormalizer.Form.NFD), "")
-        for ((a, b) in TRANSLIT) t = t.replace(a, b)
-        // Whatever is still Latin (ß, ø, …) has no Bulgarian reading; leaving it would loop back here.
-        return t.filter { it !in 'a'..'z' && it !in 'À'..'ɏ' }
-    }
-
-    private fun enWord(w: String, depth: Int = 0): String {
-        val k = w.lowercase()
-        data.enBg[k]?.let { return it }
-        if (k.endsWith("'s")) data.enBg[k.dropLast(2)]?.let { return it + "с" }
-        if (caps.matches(w)) return normalizer.spellLatin(w)
-        val parts = if (depth > 0) listOf(w) else w.split(camelSplit).filter { it.isNotEmpty() }
-        if (parts.size > 1) return parts.joinToString(" ") { enWord(it, 1) }
-        return translit(w)
-    }
+    /** How a word in Latin letters is said: Bulgarian letters, '+' before the stressed vowel. */
+    fun latinReading(word: String): String = english.reading(word)
 
     private fun latinToIpa(words: List<String>, depth: Int): String {
         if (depth > 3) return ""
-        val bulgarian = words.joinToString(" ").split(" ").joinToString(" ") { enWord(it) }
+        val bulgarian = words.joinToString(" ").split(" ").joinToString(" ") { english.reading(it) }
         return convert(bulgarian, toIpa = true, depth = depth + 1)
     }
 
@@ -185,12 +169,5 @@ internal class TextFrontend(private val data: BgData, private val normalizer: No
             "„" to "\"", "“" to "\"", "”" to "\"", "«" to "\"", "»" to "\"", "‘" to "'", "’" to "'", "–" to "—", "‐" to "-", "‑" to "-",
         )
         private val DECOMPOSE = mapOf("ѝ" to "ѝ", "Ѝ" to "Ѝ", "ѐ" to "ѐ", "Ѐ" to "Ѐ")
-        private val TRANSLIT = listOf(
-            "sh" to "ш", "ch" to "ч", "zh" to "ж", "ts" to "ц", "ya" to "я", "yu" to "ю", "ph" to "ф", "th" to "т", "oo" to "у",
-            "ee" to "и", "ck" to "к", "qu" to "кв", "a" to "а", "b" to "б", "c" to "к", "d" to "д", "e" to "е", "f" to "ф",
-            "g" to "г", "h" to "х", "i" to "и", "j" to "дж", "k" to "к", "l" to "л", "m" to "м", "n" to "н", "o" to "о",
-            "p" to "п", "q" to "к", "r" to "р", "s" to "с", "t" to "т", "u" to "у", "v" to "в", "w" to "у", "x" to "кс",
-            "y" to "и", "z" to "з",
-        )
     }
 }

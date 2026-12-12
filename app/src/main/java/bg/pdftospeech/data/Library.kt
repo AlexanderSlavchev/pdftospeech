@@ -211,6 +211,11 @@ class Library(context: Context) {
         get() = prefs.getBoolean(KEY_INTRO, false)
         set(value) = prefs.edit().putBoolean(KEY_INTRO, value).apply()
 
+    /** Read note and chord names (C#, Am7) and ratios (4:1) the way musicians say them. */
+    var musicTerms: Boolean
+        get() = prefs.getBoolean("music_terms", true)
+        set(value) = prefs.edit().putBoolean("music_terms", value).apply()
+
     fun deleteLegacyText(uri: String) {
         legacyTextFile(uri).delete()
     }

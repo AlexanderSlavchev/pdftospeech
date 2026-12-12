@@ -465,38 +465,62 @@ object Stress {
 
     fun mark(word: String, index: Int): String = word.substring(0, index + 1) + MARK + word.substring(index + 1)
 
-    /** Start and end (exclusive) of the Cyrillic word around [offset] in [text], or null when there is none. */
+    private fun cyrillic(c: Char) = c in '\u0400'..'\u04FF'
+
+    /** A letter of a word written in Latin letters (English and the like). */
+    fun isLatin(c: Char): Boolean = c in 'a'..'z' || c in 'A'..'Z' || c in '\u00C0'..'\u024F'
+
+    /** True when [word] is written in Latin letters. */
+    fun isLatinWord(word: String): Boolean = word.isNotEmpty() && word.all { isLatin(it) }
+
+    /** First and last position of the word around [offset] in [text] (Cyrillic or Latin), or null when there is none. */
     fun wordAt(text: String, offset: Int): IntRange? {
-        fun letter(i: Int) = i in text.indices && text[i] in '\u0400'..'\u04FF'
+        fun kind(i: Int) = if (i !in text.indices) 0 else if (cyrillic(text[i])) 1 else if (isLatin(text[i])) 2 else 0
         var at = offset.coerceIn(0, maxOf(0, text.length - 1))
-        if (!letter(at) && letter(at - 1)) at--
-        if (!letter(at)) return null
+        if (kind(at) == 0 && kind(at - 1) != 0) at--
+        val k = kind(at)
+        if (k == 0) return null
         var start = at
-        while (letter(start - 1)) start--
+        while (kind(start - 1) == k) start--
         var end = at
-        while (letter(end + 1)) end++
+        while (kind(end + 1) == k) end++
         return start..end
+    }
+
+    /** The reading of a Latin word as the voice gives it ("тр+ешоулд") -> the plain word and the place of its stress. */
+    fun parseReading(reading: String): Pair<String, Int?> {
+        val at = reading.indexOf('+')
+        val plain = reading.replace("+", "")
+        return plain to (if (at in plain.indices && isVowel(plain[at])) at else null)
     }
 
     /**
      * Puts the stress mark into every word of [text] found in [corrections]
      * (lower-case word -> position of its stressed vowel). Words that already carry a mark are left alone.
+     * A word in Latin letters is replaced by its reading in Bulgarian letters ([latinReading], '+' before the
+     * stressed vowel) with the mark at the corrected place.
      */
-    fun apply(text: String, corrections: Map<String, Int>): String {
+    fun apply(text: String, corrections: Map<String, Int>, latinReading: ((String) -> String)? = null): String {
         if (corrections.isEmpty()) return text
         val out = StringBuilder(text.length + 8)
         var i = 0
         while (i < text.length) {
-            if (text[i] !in '\u0400'..'\u04FF') {
+            val latin = latinReading != null && isLatin(text[i])
+            if (!latin && !cyrillic(text[i])) {
                 out.append(text[i++])
                 continue
             }
             var end = i
-            while (end < text.length && text[end] in '\u0400'..'\u04FF') end++
+            while (end < text.length && (if (latin) isLatin(text[end]) else cyrillic(text[end]))) end++
             val word = text.substring(i, end)
             val index = corrections[word.lowercase()]
-            val marked = end < text.length && (text[end] == MARK || text[end] == '\u0301')
-            out.append(if (index != null && !marked && index < word.length) mark(word, index) else word)
+            if (latin) {
+                val said = if (index == null) null else parseReading(latinReading!!(word)).first
+                out.append(if (said != null && index!! < said.length && isVowel(said[index]) && ' ' !in said) mark(said, index) else word)
+            } else {
+                val marked = end < text.length && (text[end] == MARK || text[end] == '\u0301')
+                out.append(if (index != null && !marked && index < word.length) mark(word, index) else word)
+            }
             i = end
         }
         return out.toString()

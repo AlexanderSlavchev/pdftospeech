@@ -182,7 +182,15 @@ class TextProcessingTest {
         assertEquals(listOf(1, 4), Stress.vowels("вълна"))
         assertEquals(7..11, Stress.wordAt("Голяма вълна заля", 9))
         assertEquals(7..11, Stress.wordAt("Голяма вълна заля", 12))
-        assertEquals(null, Stress.wordAt("a  b", 1))
+        assertEquals(null, Stress.wordAt("1  2", 1))
+        // Words in Latin letters: found under the finger, and said with the stress the reader chose.
+        assertEquals(4..12, Stress.wordAt("При threshold от", 6))
+        val reading = { word: String -> if (word.lowercase() == "threshold") "тр+ешоулд" else "ф+еб ф+илтър" }
+        assertEquals("трешоулд" to 2, Stress.parseReading("тр+ешоулд"))
+        assertEquals(
+            "При трешо\u0300улд, FabFilter и трешо\u0300улд.",
+            Stress.apply("При threshold, FabFilter и Threshold.", mapOf("threshold" to 4, "fabfilter" to 1), reading),
+        )
     }
 
     /** What Tesseract really returned for a tilted, unevenly lit photo of a book page. */

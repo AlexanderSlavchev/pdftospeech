@@ -16,6 +16,12 @@ internal class BgData {
     /** English word -> Bulgarian spelling of how it sounds. */
     val enBg: Map<String, String>
 
+    /** Words the dictionary above lacks or says in a way a Bulgarian reader would not: sound and music terms, makers' names. */
+    val enExtra: Map<String, String> = lines("en_extra.tsv").filter { '\t' in it && !it.startsWith("#") }.associate {
+        val (word, reading) = it.split('\t')
+        word to reading
+    }
+
     /** Index of the stressed vowel for the words the normalizer itself writes. */
     val numStress: Map<String, Int>
 
@@ -109,6 +115,11 @@ internal class BgData {
 
     /** Python's universal-newline reading followed by `split('\n')`. */
     private fun splitLines(text: String): List<String> = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+
+    companion object {
+        /** The tables are large; everything that needs them shares one copy. */
+        val shared: BgData by lazy { BgData() }
+    }
 
     private fun stream(name: String) =
         BgData::class.java.getResourceAsStream("/bgmtts/$name") ?: error("Missing resource bgmtts/$name")

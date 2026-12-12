@@ -153,6 +153,9 @@ class ReaderController(private val app: Application) : SpeechListener {
     private val _style = MutableStateFlow(library.style)
     val style: StateFlow<SpeechStyle> = _style
 
+    private val _musicTerms = MutableStateFlow(library.musicTerms)
+    val musicTerms: StateFlow<Boolean> = _musicTerms
+
     /** The reader's stress corrections: lower-case word -> position of the stressed vowel. */
     private val _stress = MutableStateFlow(library.stress)
     val stress: StateFlow<Map<String, Int>> = _stress
@@ -198,6 +201,7 @@ class ReaderController(private val app: Application) : SpeechListener {
         neuralEngine.listener = this
         neuralEngine.setRate(_rate.value)
         neuralEngine.setStyle(_style.value)
+        neuralEngine.setMusicTerms(_musicTerms.value)
         neuralEngine.setVoice(_voice.value.removePrefix(NEURAL))
         if (usesNeural) neuralEngine.ensureLoaded()
         scope.launch { neuralEngine.status.collect { refreshEngineState() } }
@@ -751,7 +755,17 @@ class ReaderController(private val app: Application) : SpeechListener {
     /** The text as it is handed to the voice: with the reader's stress corrections, which only the neural voices understand. */
     private fun spoken(text: String): String {
         val replaced = Replacements.apply(text, _replacements.value)
-        return if (usesNeural) Stress.apply(replaced, _stress.value) else replaced
+        return if (usesNeural) Stress.apply(replaced, _stress.value, Bgmtts::latinReading) else replaced
+    }
+
+    /** How the neural voice says a word in Latin letters: Bulgarian letters, '+' before the stressed vowel. */
+    fun latinReading(word: String): String = Bgmtts.latinReading(word)
+
+    fun setMusicTerms(on: Boolean) {
+        _musicTerms.value = on
+        library.musicTerms = on
+        neuralEngine.setMusicTerms(on)
+        restartCurrentIfPlaying()
     }
 
     /** Sets what is said instead of [word]; null or the word itself removes the rule. */

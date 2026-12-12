@@ -61,6 +61,7 @@ class BgmttsEngine(context: Context) : SpeechEngine {
                 fun asset(name: String) = appContext.assets.open("bgmtts/$name").use { it.readBytes() }
                 val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
                 tts = Bgmtts(asset("text.int8.onnx"), asset("decoder.int8.onnx"), asset("stress_small.onnx"), threads)
+                    .also { it.musicTerms = musicTerms }
                 _status.value = EngineStatus.READY
             } catch (e: Throwable) {
                 _status.value = EngineStatus.FAILED
@@ -156,6 +157,15 @@ class BgmttsEngine(context: Context) : SpeechEngine {
 
     override fun setStyle(style: SpeechStyle) {
         this.style = Bgmtts.Style(intonation = style.intonation, pitch = style.pitch, energy = style.energy, pauses = style.pauses)
+    }
+
+    @Volatile
+    private var musicTerms = true
+
+    /** Whether note and chord names and ratios are read the way musicians say them. */
+    fun setMusicTerms(on: Boolean) {
+        musicTerms = on
+        tts?.musicTerms = on
     }
 
     @Volatile

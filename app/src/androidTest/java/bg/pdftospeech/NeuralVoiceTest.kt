@@ -60,6 +60,29 @@ class NeuralVoiceTest {
         }
     }
 
+    @Test
+    fun readsSoundTermsAndEnglishOnAndroid() {
+        load().use { tts ->
+            fun plain(text: String) = Normalizer.normalize(nfd(tts.stressText(text)).replace("\u0300", ""), Normalizer.Form.NFC)
+            assertEquals(
+                "Записът е на четирсет и четири и сто килохерца и двайсет и четири бита, с минус шест децибела.",
+                plain("Записът е на 44.1 kHz и 24-bit, с -6 dB."),
+            )
+            assertEquals("Акордът до диез минор седем в четири четвърти.", plain("Акордът C#m7 в 4/4."))
+            tts.musicTerms = false
+            assertEquals("C диез е език.", plain("C# е език."))
+            tts.musicTerms = true
+            assertEquals("тр+ешоулд", Bgmtts.latinReading("threshold"))
+            step("terms read")
+            // English words, one of them with the stress moved by the reader (as the app hands it over).
+            val audio = tts.synthesize("Sidechain compressor и трешо\u0300улд.", Bgmtts.Voice.WOMAN)
+            val seconds = audio.size / Bgmtts.SAMPLE_RATE.toDouble()
+            assertTrue("duration $seconds", seconds in 1.5..7.0)
+            assertTrue("silent", audio.maxOf { kotlin.math.abs(it) } > 0.1f)
+            step("english synthesized $seconds s")
+        }
+    }
+
     private fun step(message: String) {
         Log.i("NeuralVoiceTest", message)
     }

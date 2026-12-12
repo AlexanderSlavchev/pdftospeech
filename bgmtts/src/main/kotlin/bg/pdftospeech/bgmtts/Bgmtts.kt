@@ -57,12 +57,19 @@ class Bgmtts(textModel: ByteArray, decoderModel: ByteArray, stressModel: ByteArr
     }
     private val stress: OrtSession = env.createSession(stressModel, options)
 
-    private val data = BgData()
+    private val data = BgData.shared
     private val normalizer = Normalizer(data)
     private val frontend = TextFrontend(data, normalizer)
     private val tagger = StressTagger(data, frontend, ::predictStress)
     private val space: Int = data.symbols.getValue(' ')
     private val punct: Set<Int> = ".,!?;:—…\"'«»“”–()".mapNotNull { data.symbols[it] }.toSet()
+
+    /** Read note and chord names (C#, Am7) and ratios (4:1) the way musicians say them; on unless turned off. */
+    var musicTerms: Boolean
+        get() = normalizer.musicTerms
+        set(value) {
+            normalizer.musicTerms = value
+        }
 
     /** The text as it will be read: numbers and abbreviations written out, a grave accent after each stressed vowel. */
     @Synchronized
@@ -258,6 +265,14 @@ class Bgmtts(textModel: ByteArray, decoderModel: ByteArray, stressModel: ByteArr
 
     companion object {
         const val SAMPLE_RATE = 24000
+
+        private val english by lazy { English(BgData.shared) { Normalizer(BgData.shared).spellLatin(it) } }
+
+        /**
+         * How the voice says a word written in Latin letters: in Bulgarian letters, with '+' before the
+         * stressed vowel ("threshold" -> "тр+ешоулд"). Needs no models, only the dictionaries.
+         */
+        fun latinReading(word: String): String = english.reading(word)
         private const val BLOCK = 240
         private const val KEEP = 1440
         private const val WORD_GAP = 1

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -21,11 +22,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,6 +42,8 @@ import bg.pdftospeech.ReaderController
 import bg.pdftospeech.text.Stress
 import bg.pdftospeech.tts.SpeechStyle
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -69,6 +74,7 @@ fun SettingsSheet(reader: ReaderController, playing: Boolean, onDismiss: () -> U
     val fontSize by reader.fontSize.collectAsStateWithLifecycle()
     val theme by reader.theme.collectAsStateWithLifecycle()
     val replacements by reader.replacements.collectAsStateWithLifecycle()
+    val musicTerms by reader.musicTerms.collectAsStateWithLifecycle()
     var replacementDialog by remember { mutableStateOf<String?>(null) }
     var tips by remember { mutableStateOf(false) }
     replacementDialog?.let { ReplacementDialog(reader, it, onDismiss = { replacementDialog = null }) }
@@ -193,6 +199,23 @@ fun SettingsSheet(reader: ReaderController, playing: Boolean, onDismiss: () -> U
             }
 
             HorizontalDivider(Modifier.padding(vertical = 14.dp))
+            Text("Музика и звук", style = MaterialTheme.typography.titleMedium)
+            Row(
+                Modifier.fillMaxWidth().toggleable(value = musicTerms, role = Role.Switch) { reader.setMusicTerms(it) }.padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Чети нотите и акордите като музикант", modifier = Modifier.weight(1f))
+                Switch(checked = musicTerms, onCheckedChange = null)
+            }
+            Text(
+                "C# се чете „до диез“, Am7 – „ла минор седем“, 4:1 – „четири към едно“. Мерките (44.1 kHz, −6 dB, 24-bit, " +
+                    "120 BPM, 4/4) се четат правилно и без това. Действа при гласовете „Глас БГ“.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+
+            HorizontalDivider(Modifier.padding(vertical = 14.dp))
             Text("Чети като…", style = MaterialTheme.typography.titleMedium)
             Text(
                 "За имена, съкращения и чужди думи, които гласът казва грешно: напишете как да се чуват. " +
@@ -216,7 +239,8 @@ fun SettingsSheet(reader: ReaderController, playing: Boolean, onDismiss: () -> U
             HorizontalDivider(Modifier.padding(vertical = 14.dp))
             Text("Ударения", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Ако гласът сложи ударението на грешно място, задръжте пръст върху думата в текста и изберете правилното. " +
+                "Ако гласът сложи ударението на грешно място, задръжте пръст върху думата в текста и изберете правилното " +
+                    "(става и за английски думи). " +
                     "Поправката важи за всички книги.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -224,7 +248,13 @@ fun SettingsSheet(reader: ReaderController, playing: Boolean, onDismiss: () -> U
             )
             stress.entries.sortedBy { it.key }.forEach { (word, index) ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(stressShown(word, index), modifier = Modifier.weight(1f))
+                    val shown = if (Stress.isLatinWord(word)) {
+                        val said = remember(word) { Stress.parseReading(reader.latinReading(word)).first }
+                        "$word → " + (if (index < said.length) Stress.mark(said, index) else said)
+                    } else {
+                        stressShown(word, index)
+                    }
+                    Text(shown, modifier = Modifier.weight(1f))
                     TextButton(
                         onClick = { reader.setStress(word, null) },
                         modifier = Modifier.semantics { contentDescription = "Махни поправката за „$word“" },
@@ -374,14 +404,27 @@ fun StressDialog(reader: ReaderController, word: String, onDismiss: () -> Unit) 
     val replacements by reader.replacements.collectAsStateWithLifecycle()
     val voice by reader.voice.collectAsStateWithLifecycle()
     val neural = voice.startsWith(ReaderController.NEURAL)
-    val vowels = remember(word) { Stress.vowels(word) }
-    var choice by remember(word) { mutableStateOf(stress[word.lowercase()]?.takeIf { it in vowels }) }
+    val latin = remember(word) { Stress.isLatinWord(word) }
+    // A word in Latin letters is shown the way the voice says it, in Bulgarian letters; the stress is chosen there.
+    val reading by produceState<Pair<String, Int?>?>(if (latin) null else word to null, word) {
+        if (latin) value = withContext(Dispatchers.Default) { Stress.parseReading(reader.latinReading(word)) }
+    }
+    val said = reading?.first ?: ""
+    val vowels = remember(said) { if (' ' in said) emptyList() else Stress.vowels(said) }
+    var choice by remember(word, said) { mutableStateOf(stress[word.lowercase()]?.takeIf { it in vowels }) }
     var spoken by remember(word) { mutableStateOf(replacements[word.lowercase()].orEmpty()) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Думата „${word.lowercase()}“") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (latin && said.isNotEmpty()) {
+                    Text(
+                        "Гласът я казва „${reading?.second?.let { Stress.mark(said, it) } ?: said}“.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
                 if (vowels.size >= 2) {
                     Text("Ударение", style = MaterialTheme.typography.titleSmall)
                     if (!neural) {
@@ -402,7 +445,7 @@ fun StressDialog(reader: ReaderController, word: String, onDismiss: () -> Unit) 
                         }
                     }
                     option(null, "Както реши гласът")
-                    vowels.forEach { option(it, stressShown(word, it)) }
+                    vowels.forEach { option(it, stressShown(said, it)) }
                 }
                 OutlinedTextField(
                     value = spoken,
@@ -413,7 +456,7 @@ fun StressDialog(reader: ReaderController, word: String, onDismiss: () -> Unit) 
                 )
                 OutlinedButton(
                     onClick = {
-                        val sample = spoken.trim().ifEmpty { choice?.let { Stress.mark(word, it) } ?: word }
+                        val sample = spoken.trim().ifEmpty { choice?.let { Stress.mark(said, it) } ?: word }
                         reader.playSample(sample, applyCorrections = false)
                     },
                     modifier = Modifier.padding(top = 8.dp),
