@@ -35,6 +35,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -106,12 +111,31 @@ import java.util.Locale
 fun ReaderScreen(reader: ReaderController, state: ReaderState) {
     val engineStatus by reader.engineStatus.collectAsStateWithLifecycle()
     val selectedVoice by reader.voice.collectAsStateWithLifecycle()
-    var menuOpen by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var navigatorOpen by remember { mutableStateOf(false) }
+    var moreOpen by remember { mutableStateOf(false) }
+    var sleepOpen by remember { mutableStateOf(false) }
+    var bookmarkOpen by remember { mutableStateOf(false) }
+    var exportAsking by remember { mutableStateOf(false) }
+    var listening by rememberSaveable { mutableStateOf(false) }
     val hasText = state.sentences.isNotEmpty()
     var stressWord by remember { mutableStateOf<String?>(null) }
-    if (menuOpen) VoiceSheet(reader, playing = state.playing, onDismiss = { menuOpen = false })
+    val askForNotifications = rememberNotificationRequest()
+    if (settingsOpen) SettingsSheet(reader, playing = state.playing, onDismiss = { settingsOpen = false })
+    if (navigatorOpen) NavigatorSheet(reader, state, onDismiss = { navigatorOpen = false })
+    if (sleepOpen) SleepDialog(reader, hasChapters = state.chapters.isNotEmpty(), onDismiss = { sleepOpen = false })
+    if (bookmarkOpen) BookmarkDialog(reader, state, onDismiss = { bookmarkOpen = false })
     stressWord?.let { StressDialog(reader, it, onDismiss = { stressWord = null }) }
+    ExportDialogs(reader, state, asking = exportAsking, onAsked = { exportAsking = false })
+    val togglePlay = {
+        if (!state.playing) askForNotifications()
+        reader.togglePlay()
+    }
 
+    if (listening && hasText) {
+        ListeningScreen(reader, state, engineStatus, onSleep = { sleepOpen = true }, onPlay = togglePlay, onClose = { listening = false })
+        return
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -122,20 +146,48 @@ fun ReaderScreen(reader: ReaderController, state: ReaderState) {
                     }
                 },
                 actions = {
-                    SleepTimerButton(reader)
-                    TextSettingsButton(reader)
-                    TextButton(onClick = { menuOpen = true }) { Text("Глас") }
+                    if (hasText) {
+                        IconButton(onClick = { navigatorOpen = true }) {
+                            Icon(Icons.Filled.List, contentDescription = "Съдържание, отметки и търсене")
+                        }
+                    }
+                    IconButton(onClick = { settingsOpen = true }) {
+                        Icon(Icons.Filled.Settings, contentDescription = "Настройки")
+                    }
+                    if (hasText) {
+                        Box {
+                            IconButton(onClick = { moreOpen = true }) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "Още")
+                            }
+                            DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                                @Composable
+                                fun entry(label: String, action: () -> Unit) {
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = {
+                                            moreOpen = false
+                                            action()
+                                        },
+                                    )
+                                }
+                                entry("Режим „само слушане“") { listening = true }
+                                entry("Добави отметка") { bookmarkOpen = true }
+                                entry("Таймер за заспиване") { sleepOpen = true }
+                                entry(if (state.chapters.isEmpty()) "Запиши книгата като звук" else "Запиши главата като звук") { exportAsking = true }
+                            }
+                        }
+                    }
                 },
             )
         },
-        bottomBar = { if (hasText) PlayerBar(reader, state, engineStatus) },
+        bottomBar = { if (hasText) PlayerBar(reader, state, engineStatus, onPlay = togglePlay, onSleep = { sleepOpen = true }) },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
                 state.loading -> LoadingView(state)
                 state.error != null && !hasText -> Message(state.error)
                 state.noText -> Message(
-                    "На страниците не беше открит текст. Ако са снимани, опитайте с по-ясни снимки: " +
+                    "В този файл не беше открит текст. Ако страниците са снимани, опитайте с по-ясни снимки: " +
                         "цялата страница, без сенки, на добра светлина."
                 )
                 else -> Column {
@@ -145,8 +197,34 @@ fun ReaderScreen(reader: ReaderController, state: ReaderState) {
                     state.error?.let {
                         Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
                     }
-                    BookText(reader, state, onWord = { stressWord = it })
+                    if (state.recognizing) RecognizingBanner(state)
+                    // On tablets and with the phone on its side the lines stay short enough to read comfortably.
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        Box(Modifier.widthIn(max = 720.dp)) {
+                            BookText(reader, state, onWord = { stressWord = it })
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+/** Shown above the text while the rest of a scanned book is still being recognized. */
+@Composable
+private fun RecognizingBanner(state: ReaderState) {
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            val left = state.loadMinutesLeft?.let { if (it <= 1) " · остава около минута" else " · остават около $it мин" }.orEmpty()
+            Text(
+                "Разпознават се останалите страници: ${state.loadPage} от ${state.loadTotal}$left. Можете да слушате готовото дотук.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (state.loadTotal > 0) {
+                LinearProgressIndicator(
+                    progress = { state.loadPage.toFloat() / state.loadTotal },
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                )
             }
         }
     }
@@ -255,105 +333,8 @@ private fun ParagraphText(
     )
 }
 
-private val SLEEP_MINUTES = listOf(10, 15, 30, 45, 60)
-
 @Composable
-private fun SleepTimerButton(reader: ReaderController) {
-    val sleepAt by reader.sleepAt.collectAsStateWithLifecycle()
-    val minutesLeft by produceState(0, sleepAt) {
-        while (true) {
-            val at = sleepAt
-            value = if (at == null) 0 else ((at - SystemClock.elapsedRealtime() + 59_999) / 60_000).toInt().coerceAtLeast(1)
-            if (at == null) break
-            delay(10_000)
-        }
-    }
-    var open by remember { mutableStateOf(false) }
-    Box {
-        if (sleepAt != null && minutesLeft > 0) {
-            TextButton(
-                onClick = { open = true },
-                modifier = Modifier.semantics { contentDescription = "Таймер за заспиване: остават $minutesLeft минути" },
-            ) {
-                Icon(painterResource(R.drawable.ic_sleep), contentDescription = null, modifier = Modifier.size(18.dp))
-                Text(" $minutesLeft мин")
-            }
-        } else {
-            IconButton(onClick = { open = true }) {
-                Icon(painterResource(R.drawable.ic_sleep), contentDescription = "Таймер за заспиване")
-            }
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            Text(
-                "Спри четенето след",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
-            SLEEP_MINUTES.forEach { minutes ->
-                DropdownMenuItem(
-                    text = { Text("$minutes минути") },
-                    onClick = {
-                        open = false
-                        reader.setSleepTimer(minutes)
-                    },
-                )
-            }
-            if (sleepAt != null) {
-                HorizontalDivider()
-                DropdownMenuItem(
-                    text = { Text("Изключи таймера") },
-                    onClick = {
-                        open = false
-                        reader.setSleepTimer(null)
-                    },
-                )
-            }
-        }
-    }
-}
-
-private val THEMES = listOf("system" to "Като на телефона", "light" to "Светла", "dark" to "Тъмна", "sepia" to "Сепия")
-
-/** Text size and colours of the page. */
-@Composable
-private fun TextSettingsButton(reader: ReaderController) {
-    val fontSize by reader.fontSize.collectAsStateWithLifecycle()
-    val theme by reader.theme.collectAsStateWithLifecycle()
-    var open by remember { mutableStateOf(false) }
-    Box {
-        TextButton(
-            onClick = { open = true },
-            modifier = Modifier.semantics { contentDescription = "Размер на текста и тема" },
-        ) { Text("Аа") }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Текст", modifier = Modifier.padding(end = 12.dp))
-                OutlinedButton(
-                    onClick = { reader.setFontSize(fontSize - 2) },
-                    enabled = fontSize > ReaderController.MIN_FONT,
-                    modifier = Modifier.semantics { contentDescription = "По-дребен текст" },
-                ) { Text("А−", fontSize = 13.sp) }
-                Text("$fontSize", modifier = Modifier.padding(horizontal = 12.dp))
-                OutlinedButton(
-                    onClick = { reader.setFontSize(fontSize + 2) },
-                    enabled = fontSize < ReaderController.MAX_FONT,
-                    modifier = Modifier.semantics { contentDescription = "По-едър текст" },
-                ) { Text("А+", fontSize = 18.sp) }
-            }
-            HorizontalDivider(Modifier.padding(top = 8.dp))
-            THEMES.forEach { (id, label) ->
-                DropdownMenuItem(
-                    text = { Text(if (id == theme) "✓ $label" else label) },
-                    onClick = { reader.setTheme(id) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlayerBar(reader: ReaderController, state: ReaderState, engineStatus: EngineStatus) {
+private fun PlayerBar(reader: ReaderController, state: ReaderState, engineStatus: EngineStatus, onPlay: () -> Unit, onSleep: () -> Unit) {
     val rate by reader.rate.collectAsStateWithLifecycle()
     val last = state.sentences.size - 1
     // Non-null while the position slider is being dragged.
@@ -363,79 +344,135 @@ private fun PlayerBar(reader: ReaderController, state: ReaderState, engineStatus
     val page = state.sentences.getOrNull(shown)?.page ?: 1
     val pages = state.sentences.lastOrNull()?.page ?: 1
     var pageDialog by remember { mutableStateOf(false) }
-    val askForNotifications = rememberNotificationRequest()
-    Surface(tonalElevation = 3.dp) {
-        Column(Modifier.navigationBarsPadding()) {
-            Slider(
-                value = shown.toFloat(),
-                onValueChange = { dragged = it },
-                onValueChangeFinished = {
-                    dragged?.let { reader.seekTo(it.toInt()) }
-                    dragged = null
+    val minutesLeft = sleepMinutesLeft(reader)
+    val atChapterEnd by reader.sleepAtChapterEnd.collectAsStateWithLifecycle()
+    // With the phone on its side there is little height: everything goes on one line.
+    val compact = LocalConfiguration.current.screenHeightDp < 480
+
+    @Composable
+    fun slider(modifier: Modifier) {
+        Slider(
+            value = shown.toFloat(),
+            onValueChange = { dragged = it },
+            onValueChangeFinished = {
+                dragged?.let { reader.seekTo(it.toInt()) }
+                dragged = null
+            },
+            valueRange = 0f..maxOf(1, last).toFloat(),
+            enabled = last > 0,
+            modifier = modifier.semantics { contentDescription = "Място в книгата" },
+        )
+    }
+
+    @Composable
+    fun pageButton(short: Boolean) {
+        TextButton(
+            onClick = { pageDialog = true },
+            modifier = Modifier.semantics { contentDescription = "Страница $page от $pages. Натиснете, за да отидете на друга" },
+        ) {
+            Text(
+                when {
+                    engineStatus == EngineStatus.INITIALIZING -> "Гласът се зарежда…"
+                    short -> "$page/$pages"
+                    else -> "Стр. $page от $pages · ${(progress * 100).toInt()}%"
                 },
-                valueRange = 0f..maxOf(1, last).toFloat(),
-                enabled = last > 0,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .semantics { contentDescription = "Място в книгата" },
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
             )
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        }
+    }
+
+    @Composable
+    fun sleepChip() {
+        if (minutesLeft > 0 || atChapterEnd) {
+            TextButton(
+                onClick = onSleep,
+                modifier = Modifier.semantics {
+                    contentDescription = if (atChapterEnd) "Таймер за заспиване: до края на главата" else "Таймер за заспиване: остават $minutesLeft минути"
+                },
             ) {
-                TextButton(
-                    onClick = { pageDialog = true },
-                    modifier = Modifier.semantics { contentDescription = "Страница $page от $pages. Натиснете, за да отидете на друга" },
-                ) {
-                    Text(
-                        if (engineStatus == EngineStatus.INITIALIZING) "Гласът се зарежда…" else "Стр. $page от $pages · ${(progress * 100).toInt()}%",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                SpeedButton(
-                    rate = rate,
-                    onPick = {
-                        reader.setRate(it)
-                        reader.restartCurrentIfPlaying()
-                    },
-                )
+                Icon(painterResource(R.drawable.ic_sleep), contentDescription = null, modifier = Modifier.size(18.dp))
+                Text(if (atChapterEnd) " глава" else " $minutesLeft мин", maxLines = 1)
             }
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { reader.stepPage(-1) }, enabled = state.current > 0) {
-                    DoubleArrow(forward = false, description = "Предишна страница")
-                }
-                IconButton(onClick = { reader.step(-1) }, enabled = state.current > 0) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Предишно изречение", modifier = Modifier.size(32.dp))
-                }
-                FilledIconButton(
-                    onClick = {
-                        if (!state.playing) askForNotifications()
-                        reader.togglePlay()
-                    },
-                    enabled = engineStatus == EngineStatus.READY,
-                    modifier = Modifier.size(60.dp),
+        }
+    }
+
+    @Composable
+    fun speed() {
+        SpeedButton(
+            rate = rate,
+            onPick = {
+                reader.setRate(it)
+                reader.restartCurrentIfPlaying()
+            },
+        )
+    }
+
+    @Composable
+    fun playButton(size: Int) {
+        FilledIconButton(onClick = onPlay, enabled = engineStatus == EngineStatus.READY, modifier = Modifier.size(size.dp)) {
+            when {
+                state.playing && state.buffering -> CircularProgressIndicator(
+                    color = LocalContentColor.current,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(28.dp).semantics { contentDescription = "Гласът се подготвя. Натиснете за пауза" },
+                )
+                state.playing -> PauseIcon("Пауза")
+                else -> Icon(Icons.Filled.PlayArrow, contentDescription = "Слушай", modifier = Modifier.size(34.dp))
+            }
+        }
+    }
+
+    @Composable
+    fun sentenceButton(delta: Int) {
+        IconButton(onClick = { reader.step(delta) }, enabled = if (delta < 0) state.current > 0 else state.current < last) {
+            Icon(
+                if (delta < 0) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = if (delta < 0) "Предишно изречение" else "Следващо изречение",
+                modifier = Modifier.size(32.dp),
+            )
+        }
+    }
+
+    Surface(tonalElevation = 3.dp) {
+        if (compact) {
+            Row(Modifier.navigationBarsPadding().padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                pageButton(short = true)
+                slider(Modifier.weight(1f))
+                sleepChip()
+                sentenceButton(-1)
+                playButton(48)
+                sentenceButton(1)
+                speed()
+            }
+        } else {
+            Column(Modifier.navigationBarsPadding()) {
+                slider(Modifier.fillMaxWidth().padding(horizontal = 12.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    when {
-                        state.playing && state.buffering -> CircularProgressIndicator(
-                            color = LocalContentColor.current,
-                            strokeWidth = 3.dp,
-                            modifier = Modifier.size(28.dp).semantics { contentDescription = "Гласът се подготвя. Натиснете за пауза" },
-                        )
-                        state.playing -> PauseIcon("Пауза")
-                        else -> Icon(Icons.Filled.PlayArrow, contentDescription = "Слушай", modifier = Modifier.size(34.dp))
+                    pageButton(short = false)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        sleepChip()
+                        speed()
                     }
                 }
-                IconButton(onClick = { reader.step(1) }, enabled = state.current < last) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Следващо изречение", modifier = Modifier.size(32.dp))
-                }
-                IconButton(onClick = { reader.stepPage(1) }, enabled = page < pages) {
-                    DoubleArrow(forward = true, description = "Следваща страница")
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { reader.stepPage(-1) }, enabled = state.current > 0) {
+                        DoubleArrow(forward = false, description = "Предишна страница")
+                    }
+                    sentenceButton(-1)
+                    playButton(60)
+                    sentenceButton(1)
+                    IconButton(onClick = { reader.stepPage(1) }, enabled = page < pages) {
+                        DoubleArrow(forward = true, description = "Следваща страница")
+                    }
                 }
             }
         }
@@ -479,14 +516,14 @@ private fun GoToPageDialog(page: Int, pages: Int, onDismiss: () -> Unit, onGo: (
     )
 }
 
-private val SPEEDS = listOf(0.8f, 1f, 1.25f, 1.5f, 2f)
+internal val SPEEDS = listOf(0.8f, 1f, 1.25f, 1.5f, 2f)
 
 /** 1.0 → "1×", 1.25 → "1.25×". */
-private fun speedLabel(rate: Float): String =
+internal fun speedLabel(rate: Float): String =
     String.format(Locale.ROOT, "%.2f", rate).trimEnd('0').trimEnd('.') + "×"
 
 @Composable
-private fun SpeedButton(rate: Float, onPick: (Float) -> Unit, modifier: Modifier = Modifier) {
+internal fun SpeedButton(rate: Float, onPick: (Float) -> Unit, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
         TextButton(
@@ -527,14 +564,14 @@ private fun rememberNotificationRequest(): () -> Unit {
 }
 
 @Composable
-private fun PauseIcon(description: String) {
+internal fun PauseIcon(description: String, scale: Float = 1f) {
     val color = LocalContentColor.current
     Row(
         Modifier.semantics { contentDescription = description },
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp * scale),
     ) {
         repeat(2) {
-            Box(Modifier.size(width = 6.dp, height = 22.dp).background(color, RoundedCornerShape(1.dp)))
+            Box(Modifier.size(width = 6.dp * scale, height = 22.dp * scale).background(color, RoundedCornerShape(1.dp)))
         }
     }
 }
@@ -567,7 +604,8 @@ private fun LoadingView(state: ReaderState) {
                     }
                     Text(
                         "Страниците са снимки, затова текстът се разпознава – това става веднъж за книга. " +
-                            "Дръжте приложението отворено; ако го затворите, после продължава оттам, докъдето е стигнало.",
+                            "Ще можете да започнете да слушате веднага щом първите страници са готови; останалите се " +
+                            "разпознават междувременно, и при заключен екран.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -603,15 +641,15 @@ private fun VoiceMissingCard(status: EngineStatus, systemVoice: Boolean) {
     ) {
         Column(Modifier.padding(16.dp)) {
             if (!systemVoice) {
-                Text("Този глас не можа да се зареди на телефона. Изберете друг от „Глас“ горе вдясно.")
+                Text("Този глас не можа да се зареди на телефона. Изберете друг от настройките (зъбното колело горе).")
                 return@Column
             }
             Text(
                 if (status == EngineStatus.NO_BULGARIAN_VOICE) {
                     "На телефона няма инсталиран български системен глас. Изтеглете го от настройките за синтез на реч " +
-                        "или изберете друг от „Глас“ горе вдясно."
+                        "или изберете друг от настройките (зъбното колело горе)."
                 } else {
-                    "Системният синтез на реч не можа да се стартира. Изберете друг глас от „Глас“ горе вдясно."
+                    "Системният синтез на реч не можа да се стартира. Изберете друг глас от настройките (зъбното колело горе)."
                 }
             )
             Spacer(Modifier.height(12.dp))

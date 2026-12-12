@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Keeps reading alive while the app is not on screen and shows the controls for it: a notification
- * with previous / pause / next, the lock-screen player, and the buttons of headphones.
+ * with 30 seconds back / previous / pause / next, the lock-screen player, and the buttons of headphones.
  */
 class PlaybackService : Service() {
     private val scope = MainScope()
@@ -56,7 +56,10 @@ class PlaybackService : Service() {
                 override fun onPause() = reader.pause()
                 override fun onStop() = reader.pause()
                 override fun onSkipToNext() = reader.step(1)
-                override fun onSkipToPrevious() = reader.step(-1)
+                // On headphones "previous" is the way to hear again what was just missed.
+                override fun onSkipToPrevious() = reader.skipSeconds(-30)
+                override fun onRewind() = reader.skipSeconds(-30)
+                override fun onFastForward() = reader.skipSeconds(30)
             })
             isActive = true
         }
@@ -71,6 +74,7 @@ class PlaybackService : Service() {
             ACTION_TOGGLE -> reader.togglePlay()
             ACTION_NEXT -> reader.step(1)
             ACTION_PREVIOUS -> reader.step(-1)
+            ACTION_REWIND -> reader.skipSeconds(-30)
         }
         val now = reader.state.value.let { Shown(it.book?.title, it.playing) }
         if (intent?.action == null) {
@@ -100,7 +104,8 @@ class PlaybackService : Service() {
             PlaybackState.Builder()
                 .setActions(
                     PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-                        PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP
+                        PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP or
+                        PlaybackState.ACTION_REWIND or PlaybackState.ACTION_FAST_FORWARD
                 )
                 .setState(
                     if (shown.playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
@@ -142,13 +147,14 @@ class PlaybackService : Service() {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(shown.playing)
             .setOnlyAlertOnce(true)
+            .addAction(action(android.R.drawable.ic_media_rew, "30 секунди назад", ACTION_REWIND, 4))
             .addAction(action(android.R.drawable.ic_media_previous, "Предишно изречение", ACTION_PREVIOUS, 1))
             .addAction(
                 if (shown.playing) action(android.R.drawable.ic_media_pause, "Пауза", ACTION_TOGGLE, 2)
                 else action(android.R.drawable.ic_media_play, "Слушай", ACTION_TOGGLE, 2)
             )
             .addAction(action(android.R.drawable.ic_media_next, "Следващо изречение", ACTION_NEXT, 3))
-            .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1, 2))
+            .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 2, 3))
             .build()
     }
 
@@ -175,6 +181,7 @@ class PlaybackService : Service() {
         private const val ACTION_TOGGLE = "bg.pdftospeech.TOGGLE"
         private const val ACTION_NEXT = "bg.pdftospeech.NEXT"
         private const val ACTION_PREVIOUS = "bg.pdftospeech.PREVIOUS"
+        private const val ACTION_REWIND = "bg.pdftospeech.REWIND"
 
         fun start(context: Context) {
             try {

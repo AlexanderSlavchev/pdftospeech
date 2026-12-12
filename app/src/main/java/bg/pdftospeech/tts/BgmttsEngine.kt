@@ -96,6 +96,7 @@ class BgmttsEngine(context: Context) : SpeechEngine {
         try {
             val out = track ?: createTrack().also { track = it }
             out.playbackParams = PlaybackParams().setPitch(1f).setSpeed(playerSpeed(rate))
+            out.setVolume(volume)
             out.play()
             main.post { if (gen == generation) listener?.onStart(id) }
             var at = 0
@@ -155,6 +156,32 @@ class BgmttsEngine(context: Context) : SpeechEngine {
 
     override fun setStyle(style: SpeechStyle) {
         this.style = Bgmtts.Style(intonation = style.intonation, pitch = style.pitch, energy = style.energy, pauses = style.pauses)
+    }
+
+    @Volatile
+    private var volume = 1f
+
+    override fun setVolume(volume: Float) {
+        this.volume = volume
+        try {
+            track?.setVolume(volume)
+        } catch (e: IllegalStateException) {
+            // The track was already released.
+        }
+    }
+
+    /**
+     * The sound of [text] with the current voice and style, for saving to a file; null if it cannot be made.
+     * Waits for its turn after whatever is being prepared for reading aloud.
+     */
+    fun render(text: String): FloatArray? {
+        if (released) return null
+        ensureLoaded()
+        return try {
+            synthThread.submit<FloatArray?> { tts?.synthesize(text, voice, rate.coerceAtMost(MODEL_MAX_SPEED), style) }.get()
+        } catch (e: Exception) {
+            null
+        }
     }
 
     override fun release() {

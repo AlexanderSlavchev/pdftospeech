@@ -92,6 +92,9 @@ object TextCleaner {
         out.append(next)
     }
 
+    /** One line of clean text: no tabs, no runs of spaces, nothing at the ends. */
+    fun normalize(s: String): String = normalizeSpaces(s)
+
     private fun normalizeSpaces(s: String): String =
         s.replace(' ', ' ').replace('\t', ' ').replace(Regex(" {2,}"), " ").trim()
 }
@@ -275,6 +278,24 @@ object BookTextBuilder {
         return result
     }
 
+    /** Sentences of a book whose file marks its paragraphs and titles. Such books have no pages, so a page is counted every [PAGE_CHARS] characters. */
+    fun fromBlocks(blocks: List<Block>): List<Sentence> {
+        val result = ArrayList<Sentence>()
+        var chars = 0
+        for (block in blocks) {
+            val text = TextCleaner.normalize(block.text)
+            if (text.none { it.isLetterOrDigit() }) continue
+            val heading = block.heading || Headings.isHeading(text)
+            SentenceSplitter.split(text).forEachIndexed { index, sentence ->
+                result.add(Sentence(sentence, 1 + chars / PAGE_CHARS, paragraph = index == 0, heading = heading))
+                chars += sentence.length + 1
+            }
+        }
+        return result
+    }
+
+    const val PAGE_CHARS = 1800
+
     private fun startsSentence(line: String): Boolean {
         val c = line[0]
         return c.isUpperCase() || c.isDigit() || c in SENTENCE_START
@@ -431,5 +452,114 @@ object Stress {
             i = end
         }
         return out.toString()
+    }
+}
+
+class Chapter(val title: String, val start: Int)
+
+/** The table of contents: every title found in the text starts a chapter. */
+object Chapters {
+    fun of(sentences: List<Sentence>): List<Chapter> {
+        val result = ArrayList<Chapter>()
+        var i = 0
+        while (i < sentences.size) {
+            if (!sentences[i].heading) {
+                i++
+                continue
+            }
+            // A title set on several lines ("ГЛАВА ПЪРВА" / "ГОСТ") is one chapter.
+            val start = i
+            val title = StringBuilder(sentences[i].text)
+            while (i + 1 < sentences.size && sentences[i + 1].heading && title.length < 120) {
+                i++
+                title.append(if (title.last() in ".!?…:") " " else ". ").append(sentences[i].text)
+            }
+            result.add(Chapter(title.toString(), start))
+            i++
+        }
+        return result
+    }
+
+    /** Index of the chapter that [sentence] is in, or -1 before the first title. */
+    fun indexAt(chapters: List<Chapter>, sentence: Int): Int {
+        var low = -1
+        var high = chapters.size - 1
+        while (low < high) {
+            val mid = (low + high + 1) / 2
+            if (chapters[mid].start <= sentence) low = mid else high = mid - 1
+        }
+        return low
+    }
+
+    /** First sentence after the chapter that [sentence] is in ([total] at the end of the book). */
+    fun endOf(chapters: List<Chapter>, sentence: Int, total: Int): Int =
+        chapters.getOrNull(indexAt(chapters, sentence) + 1)?.start ?: total
+}
+
+/** The reader's own "read X as Y": names, abbreviations and foreign words the voice gets wrong. */
+object Replacements {
+    /** [replacements] maps a lower-case word to what should be said instead. */
+    fun apply(text: String, replacements: Map<String, String>): String {
+        if (replacements.isEmpty()) return text
+        val out = StringBuilder(text.length + 16)
+        var i = 0
+        while (i < text.length) {
+            if (!text[i].isLetterOrDigit()) {
+                out.append(text[i++])
+                continue
+            }
+            var end = i
+            while (end < text.length && text[end].isLetterOrDigit()) end++
+            val word = text.substring(i, end)
+            out.append(replacements[word.lowercase()] ?: word)
+            i = end
+        }
+        return out.toString()
+    }
+}
+
+/** Moving through a book by time, although it is kept as sentences. */
+object Timing {
+    /** About how many characters a voice says in a second at normal speed. */
+    const val CHARS_PER_SECOND = 14f
+
+    fun seconds(sentence: Sentence, rate: Float): Float = (sentence.text.length + 8) / (CHARS_PER_SECOND * rate)
+
+    /** The sentence that was being read about [seconds] ago (or will be, for a negative value). */
+    fun shifted(sentences: List<Sentence>, current: Int, seconds: Float, rate: Float): Int {
+        if (sentences.isEmpty()) return 0
+        var index = current.coerceIn(0, sentences.size - 1)
+        var left = kotlin.math.abs(seconds)
+        val step = if (seconds > 0) -1 else 1
+        while (index + step in sentences.indices) {
+            val passed = seconds(sentences[if (step < 0) index - 1 else index], rate)
+            index += step
+            left -= passed
+            if (left <= 0) break
+        }
+        return index
+    }
+
+    /** Time needed to read sentences [from] until [to] (exclusive), in seconds. */
+    fun duration(sentences: List<Sentence>, from: Int, to: Int, rate: Float): Float {
+        var total = 0f
+        for (i in from until minOf(to, sentences.size)) total += seconds(sentences[i], rate)
+        return total
+    }
+}
+
+object Search {
+    /** Indices of the sentences that contain [query], whatever the letter case; at most [limit]. */
+    fun find(sentences: List<Sentence>, query: String, limit: Int = 200): List<Int> {
+        val q = query.trim()
+        if (q.length < 2) return emptyList()
+        val result = ArrayList<Int>()
+        for (i in sentences.indices) {
+            if (sentences[i].text.contains(q, ignoreCase = true)) {
+                result.add(i)
+                if (result.size >= limit) break
+            }
+        }
+        return result
     }
 }

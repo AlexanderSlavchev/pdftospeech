@@ -32,6 +32,26 @@ object CoverRenderer {
         false
     }
 
+    /** The cover picture that an EPUB or FB2 file carries inside. */
+    fun fromBytes(bytes: ByteArray, target: File): Boolean = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= WIDTH) sample *= 2
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        if (bitmap == null) {
+            false
+        } else {
+            target.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out) }
+            bitmap.recycle()
+            true
+        }
+    } catch (e: Exception) {
+        false
+    } catch (e: OutOfMemoryError) {
+        false
+    }
+
     /** Returns false when the page could not be drawn (file gone, protected or damaged). */
     fun render(context: Context, uri: Uri, target: File): Boolean = try {
         val descriptor = context.contentResolver.openFileDescriptor(uri, "r")

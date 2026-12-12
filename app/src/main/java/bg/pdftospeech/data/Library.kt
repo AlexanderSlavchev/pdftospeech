@@ -14,7 +14,15 @@ data class Book(
     val position: Int = 0,
     val sentenceCount: Int = 0,
     val lastOpened: Long = 0,
+    /** "pdf", "scan", "epub"…; empty for books added before formats other than PDF existed. */
+    val format: String = "",
+    /** Number of the chapter the reader is in (0 before the first title) and how many the book has. */
+    val chapter: Int = 0,
+    val chapters: Int = 0,
 )
+
+/** A place in a book the reader wants to find again. [text] is the sentence there, to find it after the text changes. */
+data class Bookmark(val index: Int, val text: String, val note: String = "")
 
 /** Remembers opened books, the reading position in each, and their extracted text. */
 class Library(context: Context) {
@@ -33,6 +41,9 @@ class Library(context: Context) {
                 position = o.optInt("position"),
                 sentenceCount = o.optInt("count"),
                 lastOpened = o.optLong("opened"),
+                format = o.optString("format"),
+                chapter = o.optInt("chapter"),
+                chapters = o.optInt("chapters"),
             )
         }.sortedByDescending { it.lastOpened }
     }
@@ -48,6 +59,8 @@ class Library(context: Context) {
         write(books().filter { it.uri != uri })
         textFile(uri).delete()
         legacyTextFile(uri).delete()
+        oldTextFile(uri).delete()
+        prefs.edit().remove(KEY_BOOKMARKS + hash(uri)).apply()
         coverFile(uri).delete()
         ocrDir(uri).deleteRecursively()
     }
@@ -90,6 +103,9 @@ class Library(context: Context) {
                     .put("position", b.position)
                     .put("count", b.sentenceCount)
                     .put("opened", b.lastOpened)
+                    .put("format", b.format)
+                    .put("chapter", b.chapter)
+                    .put("chapters", b.chapters)
             )
         }
         prefs.edit().putString(KEY_BOOKS, array.toString()).apply()
@@ -141,10 +157,52 @@ class Library(context: Context) {
         }
     }
 
-    /** Forgets the extracted text, so it is built anew the next time the book is opened. */
+    /**
+     * Forgets the extracted text, so it is built anew the next time the book is opened. The old text is
+     * kept aside until then, to find the reader's place and bookmarks in the new one.
+     */
     fun deleteText(uri: String) {
-        textFile(uri).delete()
+        val file = textFile(uri)
+        if (file.exists()) file.renameTo(oldTextFile(uri))
     }
+
+    /** Sentences of the text set aside by [deleteText], or null. */
+    fun loadOldText(uri: String): List<String>? {
+        val file = oldTextFile(uri)
+        if (!file.exists()) return null
+        return file.useLines { lines -> lines.mapNotNull { it.split('\t', limit = 3).getOrNull(2) }.toList() }
+    }
+
+    fun deleteOldText(uri: String) {
+        oldTextFile(uri).delete()
+    }
+
+    fun bookmarks(uri: String): List<Bookmark> {
+        val array = JSONArray(prefs.getString(KEY_BOOKMARKS + hash(uri), "[]"))
+        return (0 until array.length()).map { i ->
+            val o = array.getJSONObject(i)
+            Bookmark(o.getInt("i"), o.optString("t"), o.optString("n"))
+        }.sortedBy { it.index }
+    }
+
+    fun saveBookmarks(uri: String, bookmarks: List<Bookmark>) {
+        val array = JSONArray()
+        bookmarks.forEach { array.put(JSONObject().put("i", it.index).put("t", it.text).put("n", it.note)) }
+        prefs.edit().putString(KEY_BOOKMARKS + hash(uri), array.toString()).apply()
+    }
+
+    /** "Read X as Y": lower-case word -> what the voice should say instead. */
+    var replacements: Map<String, String>
+        get() {
+            val o = JSONObject(prefs.getString(KEY_REPLACEMENTS, "{}") ?: "{}")
+            return o.keys().asSequence().associateWith { o.getString(it) }
+        }
+        set(value) = prefs.edit().putString(KEY_REPLACEMENTS, JSONObject(value).toString()).apply()
+
+    /** The tips shown at the first start have been seen. */
+    var introShown: Boolean
+        get() = prefs.getBoolean(KEY_INTRO, false)
+        set(value) = prefs.edit().putBoolean(KEY_INTRO, value).apply()
 
     fun deleteLegacyText(uri: String) {
         legacyTextFile(uri).delete()
@@ -170,6 +228,8 @@ class Library(context: Context) {
 
     private fun legacyTextFile(uri: String): File = File(textDir, hash(uri) + ".txt")
 
+    private fun oldTextFile(uri: String): File = File(textDir, hash(uri) + ".old.txt")
+
     private fun hash(uri: String): String =
         MessageDigest.getInstance("SHA-1").digest(uri.toByteArray()).joinToString("") { "%02x".format(it) }
 
@@ -180,5 +240,8 @@ class Library(context: Context) {
         const val KEY_FONT = "font"
         const val KEY_STRESS = "stress"
         const val KEY_THEME = "theme"
+        const val KEY_BOOKMARKS = "bookmarks_"
+        const val KEY_REPLACEMENTS = "replacements"
+        const val KEY_INTRO = "intro_shown"
     }
 }

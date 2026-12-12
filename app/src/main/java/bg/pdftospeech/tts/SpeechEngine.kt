@@ -40,5 +40,8 @@ interface SpeechEngine {
 
     /** Engines apply what they can of the style; the phone's own voices only know pitch. */
     fun setStyle(style: SpeechStyle)
+
+    /** Loudness from 0 to 1, used to let reading fade away when the sleep timer runs out. */
+    fun setVolume(volume: Float)
     fun release()
 }

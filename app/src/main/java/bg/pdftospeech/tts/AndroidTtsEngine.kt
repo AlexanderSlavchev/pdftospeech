@@ -3,6 +3,7 @@ package bg.pdftospeech.tts
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -18,6 +19,9 @@ class AndroidTtsEngine(context: Context, private val preferredVoice: String?) : 
     override val status: StateFlow<EngineStatus> = _status
     override val voices: StateFlow<List<VoiceOption>> = _voices
     override var listener: SpeechListener? = null
+
+    @Volatile
+    private var volume = 1f
 
     /** Bumped on every flush/stop so callbacks from dropped utterances are ignored. */
     @Volatile
@@ -85,7 +89,8 @@ class AndroidTtsEngine(context: Context, private val preferredVoice: String?) : 
         if (_status.value != EngineStatus.READY) return
         if (flush) generation++
         val mode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-        val result = tts.speak(text, mode, null, "$generation:$id")
+        val params = if (volume < 1f) Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume) } else null
+        val result = tts.speak(text, mode, params, "$generation:$id")
         if (result != TextToSpeech.SUCCESS) {
             val failedGeneration = generation
             main.post { if (failedGeneration == generation) listener?.onError(id) }
@@ -105,6 +110,11 @@ class AndroidTtsEngine(context: Context, private val preferredVoice: String?) : 
     override fun setStyle(style: SpeechStyle) {
         pitch = Math.pow(2.0, style.pitch / 12.0).toFloat()
         if (_status.value == EngineStatus.READY) tts.setPitch(pitch)
+    }
+
+    /** Takes effect from the next sentence handed to the system engine. */
+    override fun setVolume(volume: Float) {
+        this.volume = volume
     }
 
     override fun setVoice(id: String) {

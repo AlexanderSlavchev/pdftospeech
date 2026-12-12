@@ -16,6 +16,9 @@ import java.io.IOException
 interface PageImages : Closeable {
     val count: Int
     fun render(index: Int): Bitmap
+
+    /** Name under which the recognized text of a page is kept; it stays the same when pages are moved. */
+    fun key(index: Int): String = index.toString()
 }
 
 /** Pages of a PDF, drawn at about 300 dots per inch for a page the size of a book. */
@@ -59,6 +62,8 @@ class ScanPageImages(private val files: List<File>) : PageImages {
         return BitmapFactory.decodeFile(files[index].path, options) ?: throw IOException("Cannot read ${files[index].name}")
     }
 
+    override fun key(index: Int): String = ScanStore.key(files[index])
+
     override fun close() = Unit
 }
 
@@ -70,7 +75,65 @@ class ScanStore(private val context: Context) {
 
     private fun dir(uri: String) = File(root, uri.removePrefix(SCHEME).filter { it.isLetterOrDigit() })
 
-    fun pages(uri: String): List<File> = dir(uri).listFiles { f -> f.name.endsWith(".jpg") }.orEmpty().sortedBy { it.name }
+    /** The pages in reading order: as the reader arranged them, then any others in the order they were taken. */
+    fun pages(uri: String): List<File> {
+        val files = dir(uri).listFiles { f -> f.name.endsWith(".jpg") }.orEmpty().sortedBy { it.name }
+        val order = File(dir(uri), ORDER)
+        if (!order.exists()) return files
+        val byName = files.associateBy { it.name }
+        val arranged = order.readLines().mapNotNull { byName[it] }.distinct()
+        return arranged + (files - arranged.toSet())
+    }
+
+    private fun saveOrder(uri: String, pages: List<File>) {
+        val tmp = File(dir(uri), "$ORDER.part")
+        tmp.writeText(pages.joinToString("\n") { it.name })
+        tmp.renameTo(File(dir(uri), ORDER))
+    }
+
+    /**
+     * Recognized text used to be kept under the page's place in the book; it is now kept under the name of
+     * its picture, so it survives moving and deleting pages. Must run before the first change of the pages.
+     */
+    fun migrateRecognized(uri: String, ocrDir: File) {
+        val old = ocrDir.listFiles { f -> f.name.endsWith(".txt") && f.name.first().isDigit() }.orEmpty()
+        if (old.isEmpty()) return
+        val pages = pages(uri)
+        for (file in old) {
+            val page = file.name.removeSuffix(".txt").toIntOrNull()?.let { pages.getOrNull(it) }
+            if (page == null || !file.renameTo(File(ocrDir, key(page) + ".txt"))) file.delete()
+        }
+    }
+
+    /** Moves the page at [from] to the place [to]. */
+    fun move(uri: String, from: Int, to: Int) {
+        val pages = pages(uri).toMutableList()
+        if (from !in pages.indices || to !in pages.indices) return
+        pages.add(to, pages.removeAt(from))
+        saveOrder(uri, pages)
+    }
+
+    fun deletePage(uri: String, index: Int, ocrDir: File) {
+        val pages = pages(uri)
+        val page = pages.getOrNull(index) ?: return
+        File(ocrDir, key(page) + ".txt").delete()
+        page.delete()
+        saveOrder(uri, pages - page)
+    }
+
+    /** Turns the picture of a page a quarter to the right; its text has to be recognized again. */
+    fun rotate(uri: String, index: Int, ocrDir: File) {
+        val page = pages(uri).getOrNull(index) ?: return
+        val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        val bitmap = BitmapFactory.decodeFile(page.path, options) ?: throw IOException("Cannot read ${page.name}")
+        val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(90f) }, true)
+        val tmp = File(page.parentFile, "page.part")
+        tmp.outputStream().use { turned.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        bitmap.recycle()
+        turned.recycle()
+        tmp.renameTo(page)
+        File(ocrDir, key(page) + ".txt").delete()
+    }
 
     fun delete(uri: String) {
         if (isScan(uri)) dir(uri).deleteRecursively()
@@ -99,7 +162,7 @@ class ScanStore(private val context: Context) {
     private fun save(uri: String, pictures: List<Uri>, onProgress: (done: Int, total: Int) -> Unit): Int {
         val dir = dir(uri).apply { mkdirs() }
         // Pages keep their numbers for good, so the text already recognized for them stays valid.
-        var number = pages(uri).lastOrNull()?.name?.substringBefore('.')?.toIntOrNull() ?: 0
+        var number = pages(uri).maxOfOrNull { it.name.substringBefore('.').toIntOrNull() ?: 0 } ?: 0
         var saved = 0
         pictures.forEachIndexed { index, picture ->
             try {
@@ -151,6 +214,9 @@ class ScanStore(private val context: Context) {
 
     companion object {
         const val SCHEME = "scan:"
+        private const val ORDER = "order.txt"
+
+        fun key(page: File): String = "p" + page.nameWithoutExtension
         private const val MAX_SIDE = 2600
     }
 }

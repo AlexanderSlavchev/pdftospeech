@@ -21,16 +21,23 @@ class BookRecognizer(private val context: Context, private val workDir: File) {
 
     /**
      * Returns the text of the pages listed in [pages] (indices into [images]) in the form of PDF page text.
-     * [onProgress] gets the number of pages finished so far, counting those found in [workDir].
+     * [onProgress] gets the number of pages finished so far, counting those found in [workDir], and
+     * [onPage] every page as its text becomes known (from several threads).
      */
-    suspend fun recognize(images: PageImages, pages: List<Int>, onProgress: (done: Int) -> Unit): Map<Int, String> {
+    suspend fun recognize(
+        images: PageImages,
+        pages: List<Int>,
+        onPage: (page: Int, text: String) -> Unit = { _, _ -> },
+        onProgress: (done: Int) -> Unit,
+    ): Map<Int, String> {
         workDir.mkdirs()
         val result = HashMap<Int, String>()
         val todo = ArrayList<Int>()
         for (page in pages) {
-            val file = File(workDir, "$page.txt")
+            val file = File(workDir, images.key(page) + ".txt")
             if (file.exists()) result[page] = file.readText() else todo.add(page)
         }
+        for ((page, text) in result) onPage(page, text)
         val done = AtomicInteger(result.size)
         onProgress(done.get())
         if (todo.isEmpty()) return result
@@ -53,10 +60,11 @@ class BookRecognizer(private val context: Context, private val workDir: File) {
                             } finally {
                                 bitmap.recycle()
                             }
-                            val tmp = File(workDir, "$page.part")
+                            val tmp = File(workDir, images.key(page) + ".part")
                             tmp.writeText(text)
-                            tmp.renameTo(File(workDir, "$page.txt"))
+                            tmp.renameTo(File(workDir, images.key(page) + ".txt"))
                             synchronized(lock) { result[page] = text }
+                            onPage(page, text)
                             onProgress(done.incrementAndGet())
                         }
                     }

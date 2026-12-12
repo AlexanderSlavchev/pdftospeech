@@ -1,6 +1,28 @@
 package bg.pdftospeech.ui
 
 import android.app.Activity
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
+import java.io.File
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.BitmapFactory
@@ -89,6 +111,12 @@ fun LibraryScreen(reader: ReaderController) {
     // Address of the photographed book that the next pictures are for; null when they start a new book.
     var appendTo by rememberSaveable { mutableStateOf<String?>(null) }
     var appendMenu by remember { mutableStateOf<Book?>(null) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var toRename by remember { mutableStateOf<Book?>(null) }
+    var pagesOf by remember { mutableStateOf<Book?>(null) }
+    if (settingsOpen) SettingsSheet(reader, playing = false, onDismiss = { settingsOpen = false })
+    toRename?.let { RenameDialog(it, onDismiss = { toRename = null }) { title -> reader.renameBook(it, title) } }
+    pagesOf?.let { PagesEditor(reader, it, onClose = { pagesOf = null }) }
     fun received(uris: List<Uri>) {
         val target = books.firstOrNull { it.uri == appendTo }
         appendTo = null
@@ -124,7 +152,14 @@ fun LibraryScreen(reader: ReaderController) {
             .addOnFailureListener { notice = SCANNER_MISSING }
     }
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Моите книги") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Моите книги") },
+                actions = {
+                    IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Filled.Settings, contentDescription = "Настройки") }
+                },
+            )
+        },
         floatingActionButton = {
             Box {
                 ExtendedFloatingActionButton(
@@ -134,10 +169,10 @@ fun LibraryScreen(reader: ReaderController) {
                 )
                 DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
                     DropdownMenuItem(
-                        text = { Text("Отвори PDF файл") },
+                        text = { Text("Отвори файл (PDF, EPUB, FB2, DOCX, TXT)") },
                         onClick = {
                             addMenu = false
-                            picker.launch(arrayOf("application/pdf"))
+                            picker.launch(ReaderController.BOOK_TYPES)
                         },
                     )
                     DropdownMenuItem(
@@ -163,26 +198,32 @@ fun LibraryScreen(reader: ReaderController) {
         if (books.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(padding).padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    "Още няма книги.\nНатиснете „Добави книга“, за да отворите PDF файл или да снимате страници от хартиена книга.",
+                    "Още няма книги.\nНатиснете „Добави книга“, за да отворите файл (PDF, EPUB, FB2, DOCX, TXT) или да снимате страници от хартиена книга.",
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 88.dp)) {
+            // One column on a phone held upright, two or more on a tablet or with the phone on its side.
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 340.dp),
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(bottom = 88.dp),
+            ) {
                 // The book that was read last, ready to go on with one press.
-                item(key = "continue") {
+                item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
                     val book = books.first()
-                    ContinueCard(
-                        reader, book,
-                        onContinue = { reader.openBook(book.uri.toUri(), autoPlay = true) },
-                        onOpen = { reader.openBook(book.uri.toUri()) },
-                        onRemove = { toRemove = book },
-                        onAddPages = { appendMenu = book },
-                    )
+                    Box(contentAlignment = Alignment.TopStart) {
+                        ContinueCard(
+                            reader, book,
+                            onContinue = { reader.openBook(book.uri.toUri(), autoPlay = true) },
+                            onOpen = { reader.openBook(book.uri.toUri()) },
+                            menu = { BookMenu(reader, book, onRename = { toRename = book }, onAddPages = { appendMenu = book }, onPages = { pagesOf = book }, onRemove = { toRemove = book }) },
+                        )
+                    }
                 }
                 if (books.size > 1) {
-                    item(key = "others") {
+                    item(key = "others", span = { GridItemSpan(maxLineSpan) }) {
                         Text(
                             "Други книги",
                             style = MaterialTheme.typography.titleSmall,
@@ -192,8 +233,14 @@ fun LibraryScreen(reader: ReaderController) {
                     }
                 }
                 items(books.drop(1), key = { it.uri }) { book ->
-                    BookRow(reader, book, onOpen = { reader.openBook(book.uri.toUri()) }, onRemove = { toRemove = book }, onAddPages = { appendMenu = book })
-                    HorizontalDivider()
+                    Column {
+                        BookRow(
+                            reader, book,
+                            onOpen = { reader.openBook(book.uri.toUri()) },
+                            menu = { BookMenu(reader, book, onRename = { toRename = book }, onAddPages = { appendMenu = book }, onPages = { pagesOf = book }, onRemove = { toRemove = book }) },
+                        )
+                        HorizontalDivider()
+                    }
                 }
             }
         }
@@ -242,7 +289,10 @@ fun LibraryScreen(reader: ReaderController) {
                 onDismissRequest = { toRemove = null },
                 title = { Text("Премахване от списъка") },
                 text = {
-                    Text("„${book.title}“ ще изчезне от списъка заедно с мястото, до което сте стигнали. Самият PDF файл остава на телефона.")
+                    Text(
+                        "„${book.title}“ ще изчезне от списъка заедно с мястото, до което сте стигнали, и отметките. " +
+                            if (reader.isScan(book)) "Снимките на страниците ѝ, пазени в приложението, се изтриват." else "Самият файл остава на телефона."
+                    )
                 },
                 confirmButton = {
                     TextButton(onClick = {
@@ -295,17 +345,148 @@ private fun ScanTitleDialog(count: Int, onDismiss: () -> Unit, onCreate: (String
 private fun progressOf(book: Book): Float =
     if (book.sentenceCount > 1) book.position.toFloat() / (book.sentenceCount - 1) else 0f
 
+/** "Глава 5 от 20 · 34%" */
+private fun progressText(book: Book): String {
+    val percent = "${(progressOf(book) * 100).toInt()}%"
+    return if (book.chapters > 1 && book.chapter > 0) "Глава ${book.chapter} от ${book.chapters} · $percent" else "Прочетено: $percent"
+}
+
+/** The "more" button of a book in the list. */
+@Composable
+private fun BookMenu(reader: ReaderController, book: Book, onRename: () -> Unit, onAddPages: () -> Unit, onPages: () -> Unit, onRemove: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Filled.MoreVert, contentDescription = "Още за „${book.title}“")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            @Composable
+            fun entry(label: String, action: () -> Unit) {
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = {
+                        open = false
+                        action()
+                    },
+                )
+            }
+            entry("Преименувай", onRename)
+            if (reader.isScan(book)) {
+                entry("Добави страници", onAddPages)
+                entry("Подреди или махни страници", onPages)
+            }
+            entry("Премахни от списъка", onRemove)
+        }
+    }
+}
+
+@Composable
+private fun RenameDialog(book: Book, onDismiss: () -> Unit, onRename: (String) -> Unit) {
+    var title by remember { mutableStateOf(book.title) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Преименуване") },
+        text = { OutlinedTextField(value = title, onValueChange = { title = it.take(120) }, label = { Text("Заглавие") }) },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onRename(title)
+                    onDismiss()
+                },
+                enabled = title.isNotBlank(),
+            ) { Text("Запази") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отказ") } },
+    )
+}
+
+/** The pages of a photographed book: move one up or down, turn it, or take it out. */
+@Composable
+private fun PagesEditor(reader: ReaderController, book: Book, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var pages by remember { mutableStateOf<List<File>>(emptyList()) }
+    var version by remember { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(version) { pages = reader.pagesOf(book) }
+    fun change(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            action()
+            version++
+            busy = false
+        }
+    }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Затвори") }
+                    Text("Страници на „${book.title}“", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text(
+                    "Промените важат от следващото отваряне на книгата. Текстът се разпознава наново само за завъртените страници, " +
+                        "а мястото, до което сте стигнали, и отметките се запазват.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                LazyColumn(Modifier.fillMaxSize()) {
+                    itemsIndexed(pages, key = { _, page -> page.name }) { index, page ->
+                        Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            PageThumbnail(page, version, Modifier.size(width = 62.dp, height = 86.dp))
+                            Text("Страница ${index + 1}", modifier = Modifier.weight(1f).padding(start = 14.dp))
+                            IconButton(onClick = { change { reader.movePage(book, index, index - 1) } }, enabled = !busy && index > 0) {
+                                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Премести страница ${index + 1} по-напред")
+                            }
+                            IconButton(onClick = { change { reader.movePage(book, index, index + 1) } }, enabled = !busy && index < pages.size - 1) {
+                                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Премести страница ${index + 1} по-назад")
+                            }
+                            IconButton(onClick = { change { reader.rotatePage(book, index) } }, enabled = !busy) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "Завърти страница ${index + 1}")
+                            }
+                            IconButton(onClick = { change { reader.deletePage(book, index) } }, enabled = !busy && pages.size > 1) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Махни страница ${index + 1}")
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageThumbnail(page: File, version: Int, modifier: Modifier) {
+    val image by produceState<ImageBitmap?>(null, page.path, version) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(page.path, bounds)
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= 240) sample *= 2
+                BitmapFactory.decodeFile(page.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+            } catch (e: OutOfMemoryError) {
+                null
+            }
+        }
+    }
+    Box(modifier.clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+        image?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+    }
+}
+
 @Composable
 private fun ContinueCard(
     reader: ReaderController,
     book: Book,
     onContinue: () -> Unit,
     onOpen: () -> Unit,
-    onRemove: () -> Unit,
-    onAddPages: () -> Unit,
+    menu: @Composable () -> Unit,
 ) {
     val progress = progressOf(book)
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clickable(onClick = onOpen)) {
+    Card(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clickable(onClick = onOpen)) {
         Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp)) {
             Cover(reader, book, Modifier.size(width = 92.dp, height = 130.dp))
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
@@ -317,13 +498,11 @@ private fun ContinueCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(top = 4.dp),
                     )
-                    IconButton(onClick = onRemove) {
-                        Icon(Icons.Filled.Delete, contentDescription = "Премахни „${book.title}“ от списъка")
-                    }
+                    menu()
                 }
                 LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp, end = 12.dp))
                 Text(
-                    if (book.position == 0) "Още не е започната" else "Прочетено: ${(progress * 100).toInt()}%",
+                    if (book.position == 0) "Още не е започната" else progressText(book),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -331,11 +510,6 @@ private fun ContinueCard(
                     Button(onClick = onContinue) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Text(if (book.position == 0) " Слушай" else " Продължи", maxLines = 1)
-                    }
-                    if (reader.isScan(book)) {
-                        IconButton(onClick = onAddPages) {
-                            Icon(Icons.Filled.Add, contentDescription = "Добави страници към „${book.title}“")
-                        }
                     }
                 }
             }
@@ -345,7 +519,7 @@ private fun ContinueCard(
 
 /** The first page of the book, or its initial while the picture is not there. */
 @Composable
-private fun Cover(reader: ReaderController, book: Book, modifier: Modifier = Modifier) {
+internal fun Cover(reader: ReaderController, book: Book, modifier: Modifier = Modifier) {
     val drawn by reader.covers.collectAsStateWithLifecycle()
     val image by produceState<ImageBitmap?>(null, book.uri, drawn) {
         value = withContext(Dispatchers.IO) {
@@ -371,7 +545,7 @@ private fun Cover(reader: ReaderController, book: Book, modifier: Modifier = Mod
 }
 
 @Composable
-private fun BookRow(reader: ReaderController, book: Book, onOpen: () -> Unit, onRemove: () -> Unit, onAddPages: () -> Unit) {
+private fun BookRow(reader: ReaderController, book: Book, onOpen: () -> Unit, menu: @Composable () -> Unit) {
     val progress = progressOf(book)
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
@@ -382,18 +556,11 @@ private fun BookRow(reader: ReaderController, book: Book, onOpen: () -> Unit, on
             Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp))
             Text(
-                "Прочетено: ${(progress * 100).toInt()}%",
+                progressText(book),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (reader.isScan(book)) {
-            IconButton(onClick = onAddPages) {
-                Icon(Icons.Filled.Add, contentDescription = "Добави страници към „${book.title}“")
-            }
-        }
-        IconButton(onClick = onRemove) {
-            Icon(Icons.Filled.Delete, contentDescription = "Премахни „${book.title}“ от списъка")
-        }
+        menu()
     }
 }
