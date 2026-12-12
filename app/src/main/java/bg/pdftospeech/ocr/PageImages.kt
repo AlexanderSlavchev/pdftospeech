@@ -82,14 +82,33 @@ class ScanStore(private val context: Context) {
      */
     fun import(pictures: List<Uri>, onProgress: (done: Int, total: Int) -> Unit): String {
         val uri = SCHEME + System.currentTimeMillis()
+        if (save(uri, pictures, onProgress) == 0) {
+            dir(uri).deleteRecursively()
+            throw IOException("Нито една от снимките не можа да се прочете")
+        }
+        return uri
+    }
+
+    /** Adds [pictures] after the last page of the book at [uri]; returns how many were added. */
+    fun append(uri: String, pictures: List<Uri>, onProgress: (done: Int, total: Int) -> Unit): Int {
+        val added = save(uri, pictures, onProgress)
+        if (added == 0) throw IOException("Нито една от снимките не можа да се прочете")
+        return added
+    }
+
+    private fun save(uri: String, pictures: List<Uri>, onProgress: (done: Int, total: Int) -> Unit): Int {
         val dir = dir(uri).apply { mkdirs() }
+        // Pages keep their numbers for good, so the text already recognized for them stays valid.
+        var number = pages(uri).lastOrNull()?.name?.substringBefore('.')?.toIntOrNull() ?: 0
         var saved = 0
         pictures.forEachIndexed { index, picture ->
             try {
                 val bitmap = load(picture)
                 if (bitmap != null) {
-                    File(dir, "%04d.jpg".format(++saved)).outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                    val tmp = File(dir, "page.part")
+                    tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
                     bitmap.recycle()
+                    if (tmp.renameTo(File(dir, "%04d.jpg".format(++number)))) saved++
                 }
             } catch (e: Exception) {
                 // An unreadable picture is left out; the others still make a book.
@@ -98,11 +117,7 @@ class ScanStore(private val context: Context) {
             }
             onProgress(index + 1, pictures.size)
         }
-        if (saved == 0) {
-            dir.deleteRecursively()
-            throw IOException("Нито една от снимките не можа да се прочете")
-        }
-        return uri
+        return saved
     }
 
     private fun load(picture: Uri): Bitmap? {

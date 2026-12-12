@@ -45,6 +45,8 @@ class OcrTest {
             assertTrue("progress $progress", progress == 3)
             val pages = store.pages(book)
             assertTrue("pages ${pages.size}", pages.size == 2) // the broken one is skipped
+            assertTrue(store.append(book, listOf(android.net.Uri.fromFile(picture))) { _, _ -> } == 1)
+            assertTrue(store.pages(book).map { it.name } == listOf("0001.jpg", "0002.jpg", "0003.jpg"))
             val images = bg.pdftospeech.ocr.ScanPageImages(pages)
             val page = images.render(1)
             assertTrue("${page.width}x${page.height}", page.width == 1142 && page.height == 1579)
@@ -54,5 +56,29 @@ class OcrTest {
             store.delete(book)
         }
         assertTrue(store.pages(book).isEmpty())
+    }
+
+    /** Pages recognized earlier are taken from the work folder and not read again. */
+    @Test
+    fun reusesPagesRecognizedEarlier() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val work = java.io.File(context.cacheDir, "ocr-test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        java.io.File(work, "0.txt").writeText("Първа страница.")
+        java.io.File(work, "1.txt").writeText("Втора страница.")
+        val untouchable = object : bg.pdftospeech.ocr.PageImages {
+            override val count = 2
+            override fun render(index: Int): android.graphics.Bitmap = throw AssertionError("page $index was drawn again")
+            override fun close() = Unit
+        }
+        var reported = -1
+        val text = kotlinx.coroutines.runBlocking {
+            bg.pdftospeech.ocr.BookRecognizer(context, work).recognize(untouchable, listOf(0, 1)) { reported = it }
+        }
+        assertTrue(text == mapOf(0 to "Първа страница.", 1 to "Втора страница."))
+        assertTrue(reported == 2)
+        work.deleteRecursively()
     }
 }

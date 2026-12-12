@@ -141,6 +141,11 @@ class Library(context: Context) {
         }
     }
 
+    /** Forgets the extracted text, so it is built anew the next time the book is opened. */
+    fun deleteText(uri: String) {
+        textFile(uri).delete()
+    }
+
     fun deleteLegacyText(uri: String) {
         legacyTextFile(uri).delete()
     }

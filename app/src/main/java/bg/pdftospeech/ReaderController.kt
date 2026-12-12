@@ -241,7 +241,9 @@ class ReaderController(private val app: Application) : SpeechListener {
                         withContext(Dispatchers.IO) {
                             library.saveText(key, extracted)
                             library.deleteLegacyText(key)
-                            library.ocrDir(key).deleteRecursively()
+                            // A book of photographed pages keeps the text of each page: when pages are added
+                            // later, only the new ones have to be recognized.
+                            if (!scans.isScan(key)) library.ocrDir(key).deleteRecursively()
                         }
                     }
                     extracted
@@ -339,6 +341,29 @@ class ReaderController(private val app: Application) : SpeechListener {
             library.save(Book(uri = uri, title = title, lastOpened = System.currentTimeMillis()))
             _books.value = library.books()
             openBook(Uri.parse(uri))
+        }
+    }
+
+    fun isScan(book: Book): Boolean = scans.isScan(book.uri)
+
+    /** Adds [pictures] as further pages at the end of a book of photographed pages and opens it. */
+    fun appendScans(book: Book, pictures: List<Uri>) {
+        pause()
+        loadJob?.cancel()
+        _state.value = ReaderState(book = book, loading = true, loadStage = LoadStage.IMPORTING, loadTotal = pictures.size)
+        loadJob = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    scans.append(book.uri, pictures) { done, total -> _state.update { it.copy(loadPage = done, loadTotal = total) } }
+                    library.deleteText(book.uri)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _state.value = ReaderState(book = book, error = "Снимките не могат да бъдат прочетени: ${e.message ?: e.javaClass.simpleName}")
+                return@launch
+            }
+            openBook(Uri.parse(book.uri))
         }
     }
 

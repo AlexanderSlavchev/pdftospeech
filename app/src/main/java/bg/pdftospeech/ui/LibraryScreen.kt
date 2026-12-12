@@ -56,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,12 +86,20 @@ fun LibraryScreen(reader: ReaderController) {
     // Pictures of pages that were just taken or chosen, waiting for a title.
     var pictures by remember { mutableStateOf<List<Uri>?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    // Address of the photographed book that the next pictures are for; null when they start a new book.
+    var appendTo by rememberSaveable { mutableStateOf<String?>(null) }
+    var appendMenu by remember { mutableStateOf<Book?>(null) }
+    fun received(uris: List<Uri>) {
+        val target = books.firstOrNull { it.uri == appendTo }
+        appendTo = null
+        if (target != null) reader.appendScans(target, uris) else pictures = uris
+    }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(200)) { uris ->
-        if (uris.isNotEmpty()) pictures = uris
+        if (uris.isNotEmpty()) received(uris)
     }
     val scanner = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val pages = GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.pages?.map { it.imageUri }
-        if (result.resultCode == Activity.RESULT_OK && !pages.isNullOrEmpty()) pictures = pages
+        if (result.resultCode == Activity.RESULT_OK && !pages.isNullOrEmpty()) received(pages)
     }
     val context = LocalContext.current
     fun scanPages() {
@@ -135,6 +144,7 @@ fun LibraryScreen(reader: ReaderController) {
                         text = { Text("Снимай страници с камерата") },
                         onClick = {
                             addMenu = false
+                            appendTo = null
                             scanPages()
                         },
                     )
@@ -142,6 +152,7 @@ fun LibraryScreen(reader: ReaderController) {
                         text = { Text("Избери снимки от галерията") },
                         onClick = {
                             addMenu = false
+                            appendTo = null
                             gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                     )
@@ -167,6 +178,7 @@ fun LibraryScreen(reader: ReaderController) {
                         onContinue = { reader.openBook(book.uri.toUri(), autoPlay = true) },
                         onOpen = { reader.openBook(book.uri.toUri()) },
                         onRemove = { toRemove = book },
+                        onAddPages = { appendMenu = book },
                     )
                 }
                 if (books.size > 1) {
@@ -180,7 +192,7 @@ fun LibraryScreen(reader: ReaderController) {
                     }
                 }
                 items(books.drop(1), key = { it.uri }) { book ->
-                    BookRow(reader, book, onOpen = { reader.openBook(book.uri.toUri()) }, onRemove = { toRemove = book })
+                    BookRow(reader, book, onOpen = { reader.openBook(book.uri.toUri()) }, onRemove = { toRemove = book }, onAddPages = { appendMenu = book })
                     HorizontalDivider()
                 }
             }
@@ -193,6 +205,29 @@ fun LibraryScreen(reader: ReaderController) {
                     pictures = null
                     reader.importScans(chosen, title)
                 },
+            )
+        }
+        appendMenu?.let { book ->
+            AlertDialog(
+                onDismissRequest = { appendMenu = null },
+                title = { Text("Още страници към „${book.title}“") },
+                text = {
+                    Column {
+                        Text("Новите страници се добавят след последната. Разпознава се само техният текст, а мястото, до което сте стигнали, се запазва.")
+                        TextButton(onClick = {
+                            appendMenu = null
+                            appendTo = book.uri
+                            scanPages()
+                        }) { Text("Снимай с камерата") }
+                        TextButton(onClick = {
+                            appendMenu = null
+                            appendTo = book.uri
+                            gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }) { Text("Избери от галерията") }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = { TextButton(onClick = { appendMenu = null }) { Text("Отказ") } },
             )
         }
         notice?.let { message ->
@@ -261,7 +296,14 @@ private fun progressOf(book: Book): Float =
     if (book.sentenceCount > 1) book.position.toFloat() / (book.sentenceCount - 1) else 0f
 
 @Composable
-private fun ContinueCard(reader: ReaderController, book: Book, onContinue: () -> Unit, onOpen: () -> Unit, onRemove: () -> Unit) {
+private fun ContinueCard(
+    reader: ReaderController,
+    book: Book,
+    onContinue: () -> Unit,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit,
+    onAddPages: () -> Unit,
+) {
     val progress = progressOf(book)
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clickable(onClick = onOpen)) {
         Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp)) {
@@ -285,9 +327,16 @@ private fun ContinueCard(reader: ReaderController, book: Book, onContinue: () ->
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Button(onClick = onContinue, modifier = Modifier.padding(top = 10.dp)) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text(if (book.position == 0) " Слушай" else " Продължи", maxLines = 1)
+                Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = onContinue) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text(if (book.position == 0) " Слушай" else " Продължи", maxLines = 1)
+                    }
+                    if (reader.isScan(book)) {
+                        IconButton(onClick = onAddPages) {
+                            Icon(Icons.Filled.Add, contentDescription = "Добави страници към „${book.title}“")
+                        }
+                    }
                 }
             }
         }
@@ -322,7 +371,7 @@ private fun Cover(reader: ReaderController, book: Book, modifier: Modifier = Mod
 }
 
 @Composable
-private fun BookRow(reader: ReaderController, book: Book, onOpen: () -> Unit, onRemove: () -> Unit) {
+private fun BookRow(reader: ReaderController, book: Book, onOpen: () -> Unit, onRemove: () -> Unit, onAddPages: () -> Unit) {
     val progress = progressOf(book)
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
@@ -337,6 +386,11 @@ private fun BookRow(reader: ReaderController, book: Book, onOpen: () -> Unit, on
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        if (reader.isScan(book)) {
+            IconButton(onClick = onAddPages) {
+                Icon(Icons.Filled.Add, contentDescription = "Добави страници към „${book.title}“")
+            }
         }
         IconButton(onClick = onRemove) {
             Icon(Icons.Filled.Delete, contentDescription = "Премахни „${book.title}“ от списъка")
