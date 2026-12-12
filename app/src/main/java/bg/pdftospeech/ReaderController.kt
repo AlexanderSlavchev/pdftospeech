@@ -11,9 +11,11 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.PowerManager
+import android.os.SystemClock
 import bg.pdftospeech.data.Book
 import bg.pdftospeech.data.Library
 import bg.pdftospeech.pdf.PdfTextExtractor
+import bg.pdftospeech.text.PositionMapper
 import bg.pdftospeech.text.Sentence
 import bg.pdftospeech.tts.AndroidTtsEngine
 import bg.pdftospeech.tts.BgmttsEngine
@@ -74,6 +76,17 @@ class ReaderController(private val app: Application) : SpeechListener {
     /** Selected voice: "neural:<id>" for the built-in neural voices, "system:<name>" for the phone's own. */
     private val _voice = MutableStateFlow(library.voiceName?.takeIf { it.startsWith(NEURAL) || it.startsWith(SYSTEM) } ?: DEFAULT_VOICE)
     val voice: StateFlow<String> = _voice
+
+    private val _fontSize = MutableStateFlow(library.fontSize.coerceIn(MIN_FONT, MAX_FONT))
+    val fontSize: StateFlow<Int> = _fontSize
+
+    private val _theme = MutableStateFlow(library.theme)
+    val theme: StateFlow<String> = _theme
+
+    /** When the sleep timer will pause reading ([SystemClock.elapsedRealtime] time), or null when it is off. */
+    private val _sleepAt = MutableStateFlow<Long?>(null)
+    val sleepAt: StateFlow<Long?> = _sleepAt
+    private var sleepJob: Job? = null
 
     private val neuralEngine = BgmttsEngine(app)
     private var systemEngine: SpeechEngine? = null
@@ -150,15 +163,32 @@ class ReaderController(private val app: Application) : SpeechListener {
         _state.value = ReaderState(book = book, loading = true)
         loadJob = scope.launch {
             try {
+                var position = book.position
                 val cached = withContext(Dispatchers.IO) { library.loadText(key) }
-                val sentences = cached ?: extractor.extract(uri) { page, total ->
-                    _state.update { it.copy(loadPage = page, loadTotal = total) }
-                }.also { extracted ->
-                    if (extracted.isNotEmpty()) withContext(Dispatchers.IO) { library.saveText(key, extracted) }
+                val sentences = cached ?: run {
+                    // A book opened with an older version has its text stored without paragraphs and headings.
+                    val legacy = withContext(Dispatchers.IO) { library.loadLegacyText(key) }
+                    val extracted = try {
+                        extractor.extract(uri) { page, total -> _state.update { it.copy(loadPage = page, loadTotal = total) } }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        // The file is gone or no longer readable; the old text still is.
+                        if (legacy.isNullOrEmpty()) throw e
+                        return@run legacy.map { Sentence(it, 1) }
+                    }
+                    if (extracted.isNotEmpty()) {
+                        if (legacy != null) position = PositionMapper.map(legacy, position, extracted)
+                        withContext(Dispatchers.IO) {
+                            library.saveText(key, extracted)
+                            library.deleteLegacyText(key)
+                        }
+                    }
+                    extracted
                 }
                 val saved = book.copy(
                     sentenceCount = sentences.size,
-                    position = book.position.coerceIn(0, maxOf(0, sentences.size - 1)),
+                    position = position.coerceIn(0, maxOf(0, sentences.size - 1)),
                 )
                 if (sentences.isNotEmpty()) {
                     library.save(saved)
@@ -180,6 +210,7 @@ class ReaderController(private val app: Application) : SpeechListener {
 
     fun closeBook() {
         pause()
+        setSleepTimer(null)
         loadJob?.cancel()
         _state.value = ReaderState()
         _books.value = library.books()
@@ -291,6 +322,59 @@ class ReaderController(private val app: Application) : SpeechListener {
 
     fun step(delta: Int) = seekTo(_state.value.current + delta)
 
+    /** Start of the next page, or back to the start of this page and then of the one before it. */
+    fun stepPage(delta: Int) {
+        val s = _state.value
+        val sentences = s.sentences
+        if (sentences.isEmpty()) return
+        val page = sentences[s.current].page
+        if (delta > 0) {
+            val next = sentences.indexOfFirst { it.page > page }
+            if (next >= 0) seekTo(next)
+        } else {
+            val pageStart = sentences.indexOfFirst { it.page == page }
+            if (s.current > pageStart || pageStart == 0) {
+                seekTo(pageStart)
+            } else {
+                val previousPage = sentences[pageStart - 1].page
+                seekTo(sentences.indexOfFirst { it.page == previousPage })
+            }
+        }
+    }
+
+    /** Goes to the first sentence on [page], or on the next page that has text. */
+    fun seekToPage(page: Int) {
+        val sentences = _state.value.sentences
+        val index = sentences.indexOfFirst { it.page >= page }
+        seekTo(if (index >= 0) index else sentences.size - 1)
+    }
+
+    /** Pauses reading after [minutes]; null turns the timer off. */
+    fun setSleepTimer(minutes: Int?) {
+        sleepJob?.cancel()
+        if (minutes == null) {
+            _sleepAt.value = null
+            return
+        }
+        _sleepAt.value = SystemClock.elapsedRealtime() + minutes * 60_000L
+        sleepJob = scope.launch {
+            delay(minutes * 60_000L)
+            _sleepAt.value = null
+            pause()
+        }
+    }
+
+    fun setFontSize(size: Int) {
+        val value = size.coerceIn(MIN_FONT, MAX_FONT)
+        _fontSize.value = value
+        library.fontSize = value
+    }
+
+    fun setTheme(theme: String) {
+        _theme.value = theme
+        library.theme = theme
+    }
+
     fun setRate(rate: Float) {
         _rate.value = rate
         library.speechRate = rate
@@ -366,6 +450,8 @@ class ReaderController(private val app: Application) : SpeechListener {
     companion object {
         const val NEURAL = "neural:"
         const val SYSTEM = "system:"
+        const val MIN_FONT = 14
+        const val MAX_FONT = 32
         private const val MAX_SESSION_MS = 8 * 60 * 60 * 1000L
         private const val DEFAULT_VOICE = NEURAL + BgmttsEngine.WOMAN
     }

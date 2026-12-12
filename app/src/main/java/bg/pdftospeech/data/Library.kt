@@ -44,6 +44,7 @@ class Library(context: Context) {
     fun remove(uri: String) {
         write(books().filter { it.uri != uri })
         textFile(uri).delete()
+        legacyTextFile(uri).delete()
     }
 
     private fun write(books: List<Book>) {
@@ -69,16 +70,46 @@ class Library(context: Context) {
         get() = prefs.getString(KEY_VOICE, null)
         set(value) = prefs.edit().putString(KEY_VOICE, value).apply()
 
-    /** Cached sentences of a book, or null if it has not been extracted yet. */
+    /** Text size in the reader, in sp. */
+    var fontSize: Int
+        get() = prefs.getInt(KEY_FONT, 18)
+        set(value) = prefs.edit().putInt(KEY_FONT, value).apply()
+
+    /** "system", "light", "dark" or "sepia". */
+    var theme: String
+        get() = prefs.getString(KEY_THEME, null) ?: "system"
+        set(value) = prefs.edit().putString(KEY_THEME, value).apply()
+
+    /** Cached sentences of a book, or null if it has not been extracted yet. One per line: page, flags, text. */
     fun loadText(uri: String): List<Sentence>? {
         val file = textFile(uri)
         if (!file.exists()) return null
         return file.useLines { lines ->
             lines.mapNotNull { line ->
-                val tab = line.indexOf('\t')
-                if (tab <= 0) null else Sentence(line.substring(tab + 1), line.substring(0, tab).toIntOrNull() ?: 1)
+                val parts = line.split('\t', limit = 3)
+                if (parts.size < 3) {
+                    null
+                } else {
+                    Sentence(parts[2], parts[0].toIntOrNull() ?: 1, paragraph = 'p' in parts[1], heading = 'h' in parts[1])
+                }
             }.toList()
         }
+    }
+
+    /**
+     * Sentences of a book as versions before 0.4 stored them (without paragraphs and headings), or null.
+     * Used to find the reader's place again after the text is extracted anew.
+     */
+    fun loadLegacyText(uri: String): List<String>? {
+        val file = legacyTextFile(uri)
+        if (!file.exists()) return null
+        return file.useLines { lines ->
+            lines.mapNotNull { line -> line.indexOf('\t').takeIf { it > 0 }?.let { line.substring(it + 1) } }.toList()
+        }
+    }
+
+    fun deleteLegacyText(uri: String) {
+        legacyTextFile(uri).delete()
     }
 
     fun saveText(uri: String, sentences: List<Sentence>) {
@@ -87,6 +118,9 @@ class Library(context: Context) {
             sentences.forEach { s ->
                 w.write(s.page.toString())
                 w.write('\t'.code)
+                if (s.paragraph) w.write('p'.code)
+                if (s.heading) w.write('h'.code)
+                w.write('\t'.code)
                 w.write(s.text.replace('\n', ' ').replace('\t', ' '))
                 w.write('\n'.code)
             }
@@ -94,14 +128,18 @@ class Library(context: Context) {
         tmp.renameTo(textFile(uri))
     }
 
-    private fun textFile(uri: String): File {
-        val digest = MessageDigest.getInstance("SHA-1").digest(uri.toByteArray())
-        return File(textDir, digest.joinToString("") { "%02x".format(it) } + ".txt")
-    }
+    private fun textFile(uri: String): File = File(textDir, hash(uri) + ".v2.txt")
+
+    private fun legacyTextFile(uri: String): File = File(textDir, hash(uri) + ".txt")
+
+    private fun hash(uri: String): String =
+        MessageDigest.getInstance("SHA-1").digest(uri.toByteArray()).joinToString("") { "%02x".format(it) }
 
     private companion object {
         const val KEY_BOOKS = "books"
         const val KEY_RATE = "rate"
         const val KEY_VOICE = "voice"
+        const val KEY_FONT = "font"
+        const val KEY_THEME = "theme"
     }
 }

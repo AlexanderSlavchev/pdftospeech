@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import bg.pdftospeech.text.BookTextBuilder
 import bg.pdftospeech.text.Sentence
+import bg.pdftospeech.text.TextCleaner
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -28,7 +29,11 @@ class PdfTextExtractor(private val context: Context) {
             input.use { stream ->
                 PDDocument.load(stream, MemoryUsageSetting.setupTempFileOnly()).use { document ->
                     val total = document.numberOfPages
-                    val stripper = PDFTextStripper().apply { sortByPosition = true }
+                    val stripper = PDFTextStripper().apply {
+                        sortByPosition = true
+                        // Lets the text builder know where the paragraphs of the page start.
+                        paragraphStart = TextCleaner.PARAGRAPH_MARK.toString()
+                    }
                     val pages = ArrayList<String>(total)
                     for (page in 1..total) {
                         coroutineContext.ensureActive()

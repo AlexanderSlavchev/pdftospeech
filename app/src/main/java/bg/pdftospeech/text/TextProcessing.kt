@@ -1,7 +1,10 @@
 package bg.pdftospeech.text
 
-/** One unit of speech: a sentence and the PDF page (1-based) it starts on. */
-data class Sentence(val text: String, val page: Int)
+/**
+ * One unit of speech: a sentence and the PDF page (1-based) it starts on.
+ * [paragraph] marks the first sentence of a paragraph, [heading] a chapter title or similar.
+ */
+data class Sentence(val text: String, val page: Int, val paragraph: Boolean = false, val heading: Boolean = false)
 
 /**
  * Turns the raw text of PDF pages into continuous prose: drops page numbers,
@@ -17,14 +20,29 @@ object TextCleaner {
     /** Prefixes that keep their hyphen in Bulgarian ("по-добре", "най-много"). */
     private val hyphenKeepingPrefixes = setOf("по", "най")
 
+    /** Put by the PDF reader in front of a line that starts a paragraph (indented, or after a gap). */
+    const val PARAGRAPH_MARK = '\u2029'
+
+    class Line(val text: String, val paragraph: Boolean)
+
+    /** The lines of one page that are worth reading: no blank lines and no page numbers. */
+    fun lines(raw: String): List<Line> {
+        val result = ArrayList<Line>()
+        var paragraph = false
+        for (rawLine in raw.replace(PARAGRAPH_MARK.toString(), "\n" + PARAGRAPH_MARK).lineSequence()) {
+            if (PARAGRAPH_MARK in rawLine) paragraph = true
+            val line = normalizeSpaces(rawLine.replace(PARAGRAPH_MARK.toString(), ""))
+            if (line.isEmpty() || pageNumberLine.matches(line)) continue
+            result.add(Line(line, paragraph))
+            paragraph = false
+        }
+        return result
+    }
+
     /** Cleans the lines of one page into a single line of prose. */
     fun cleanPage(raw: String): String {
-        val lines = raw.lineSequence()
-            .map { normalizeSpaces(it) }
-            .filter { it.isNotEmpty() && !pageNumberLine.matches(it) }
-            .toList()
         val out = StringBuilder()
-        for (line in lines) appendFragment(out, line)
+        for (line in lines(raw)) appendFragment(out, line.text)
         return out.toString()
     }
 
@@ -142,28 +160,203 @@ object SentenceSplitter {
     }
 }
 
+/** Recognizes lines that are titles ("Глава първа", "ЧАСТ II", "ЕПИЛОГ") rather than running text. */
+object Headings {
+    private const val MAX_LENGTH = 70
+
+    /** Words that make a title when a number follows: "Глава 5", "Част втора". */
+    private val numbered = setOf("глава", "част", "раздел", "книга", "том", "действие", "картина", "песен")
+
+    /** Words that are a title when alone on a line. */
+    private val standalone = setOf(
+        "пролог", "епилог", "предговор", "послеслов", "увод", "въведение", "заключение", "съдържание",
+        "благодарности", "бележки", "посвещение",
+    )
+    private val ordinalStems = listOf(
+        "първ", "втор", "трет", "четвърт", "четири", "пет", "шест", "седм", "седем", "осм", "осем", "девет", "десет",
+        "единадесет", "единайсет", "дванадесет", "дванайсет", "тринадесет", "тринайсет",
+        "двадесет", "двайсет", "тридесет", "трийсет", "сто",
+    )
+    private val roman = Regex("^[IVXLC]{1,7}$")
+
+    fun isHeading(line: String): Boolean {
+        if (line.length > MAX_LENGTH) return false
+        val firstLetter = line.firstOrNull { it.isLetter() } ?: return false
+        if (!firstLetter.isUpperCase()) return false
+        val words = line.split(' ').map { word -> word.trim { !it.isLetterOrDigit() } }.filter { it.isNotEmpty() }
+        if (words.isEmpty()) return false
+        val last = line.last()
+        if (last in ",;:-–—") return false
+        val first = words[0].lowercase()
+        if (first in numbered && words.size in 2..9 && isNumber(words[1])) return true
+        if (words.size == 1 && (first in standalone || roman.matches(words[0]))) return true
+        // A line all in capitals that does not end like a sentence: "ЗАВРЪЩАНЕТО НА ЦАРЯ".
+        val letters = line.filter { it.isLetter() }
+        return letters.length >= 4 && letters.all { it.isUpperCase() } && last !in ".!?…"
+    }
+
+    private fun isNumber(word: String): Boolean {
+        if (word.all { it.isDigit() } || roman.matches(word)) return true
+        val lower = word.lowercase()
+        return lower.length <= 16 && ordinalStems.any { lower.startsWith(it) }
+    }
+}
+
 /** Builds the sentence list of a whole book from the raw text of its pages. */
 object BookTextBuilder {
+    private const val SENTENCE_END = ".!?…\"'»“”’)]"
+    private const val SENTENCE_START = "\"'«„“‘([—–-"
+
     fun build(rawPages: List<String>): List<Sentence> {
+        val pages = rawPages.map { TextCleaner.lines(it).toMutableList() }
+        dropRunningHeaders(pages)
         val full = StringBuilder()
         // pageStarts[i] = offset in `full` where text of page i+1 begins
-        val pageStarts = IntArray(rawPages.size)
-        rawPages.forEachIndexed { index, raw ->
-            val cleaned = TextCleaner.cleanPage(raw)
-            TextCleaner.appendFragment(full, cleaned)
-            // The page's text is exactly the tail that was just appended.
-            pageStarts[index] = full.length - cleaned.length
+        val pageStarts = IntArray(pages.size)
+        val headings = ArrayList<IntRange>()
+        var afterHeading = false
+        pages.forEachIndexed { index, lines ->
+            pageStarts[index] = -1
+            for (line in lines) {
+                val heading = Headings.isHeading(line.text)
+                val newParagraph = heading || afterHeading ||
+                    (line.paragraph && full.isNotEmpty() && full.last() in SENTENCE_END && startsSentence(line.text))
+                if (full.isNotEmpty() && newParagraph) {
+                    full.append('\n').append(line.text)
+                } else {
+                    TextCleaner.appendFragment(full, line.text)
+                }
+                // The line is exactly the tail that was just appended.
+                val start = full.length - line.text.length
+                if (pageStarts[index] < 0) pageStarts[index] = start
+                if (heading) headings.add(start until full.length)
+                afterHeading = heading
+            }
+            if (pageStarts[index] < 0) pageStarts[index] = full.length // a page without text
         }
-        return SentenceSplitter.splitWithOffsets(full.toString()).map { (offset, text) ->
-            Sentence(text, pageOf(offset, pageStarts))
+        val text = full.toString()
+        val result = ArrayList<Sentence>()
+        var previousEnd = 0
+        var nextHeading = 0
+        for ((offset, sentence) in SentenceSplitter.splitWithOffsets(text)) {
+            while (nextHeading < headings.size && headings[nextHeading].last < offset) nextHeading++
+            result.add(
+                Sentence(
+                    text = sentence,
+                    page = pageOf(offset, pageStarts),
+                    paragraph = result.isEmpty() || text.indexOf('\n', previousEnd) in previousEnd until offset,
+                    heading = nextHeading < headings.size && offset in headings[nextHeading],
+                )
+            )
+            previousEnd = offset + sentence.length
+        }
+        return result
+    }
+
+    private fun startsSentence(line: String): Boolean {
+        val c = line[0]
+        return c.isUpperCase() || c.isDigit() || c in SENTENCE_START
+    }
+
+    /**
+     * Removes the book title, author or chapter name that is printed at the top or bottom of every page.
+     * A line counts as such when the same words open or close at least three pages.
+     */
+    private fun dropRunningHeaders(pages: List<MutableList<TextCleaner.Line>>) {
+        if (pages.size < 4) return
+        fun key(line: TextCleaner.Line): String? {
+            val text = line.text
+            if (text.length > 70 || text.last() in ".!?…") return null
+            return text.filter { it.isLetter() }.lowercase().takeIf { it.length >= 4 }
+        }
+        fun edges(lines: List<TextCleaner.Line>): List<Int> =
+            if (lines.size <= 1) lines.indices.toList() else listOf(0, lines.size - 1)
+
+        val counts = HashMap<String, Int>()
+        for (lines in pages) for (i in edges(lines)) key(lines[i])?.let { counts[it] = (counts[it] ?: 0) + 1 }
+        val bookWide = maxOf(3, pages.count { it.isNotEmpty() } * 3 / 10)
+        val seen = HashSet<String>()
+        for (lines in pages) {
+            for (i in edges(lines).reversed()) {
+                val k = key(lines[i]) ?: continue
+                val count = counts[k] ?: 0
+                if (count < 3) continue
+                // Printed on a few pages only, it is a chapter name: its first appearance is the chapter's own title.
+                if (count >= bookWide || !seen.add(k)) lines.removeAt(i)
+            }
         }
     }
 
     private fun pageOf(offset: Int, pageStarts: IntArray): Int {
         var page = 1
         for (i in pageStarts.indices) {
-            if (pageStarts[i] <= offset) page = i + 1 else break
+            if (pageStarts[i] <= offset) page = i + 1
         }
         return page
+    }
+}
+
+/** A run of sentences shown as one block of text. */
+class Paragraph(val first: Int, val last: Int, val heading: Boolean, val indent: Boolean, private val starts: IntArray) {
+    /** Offset of sentence [index] in the paragraph's text (sentences joined with single spaces). */
+    fun offsetOf(index: Int): Int = starts[(index - first).coerceIn(0, starts.size - 1)]
+
+    /** The sentence that the character at [offset] belongs to. */
+    fun sentenceAt(offset: Int): Int {
+        var i = starts.size - 1
+        while (i > 0 && starts[i] > offset) i--
+        return first + i
+    }
+}
+
+object Paragraphs {
+    /** Longer paragraphs are shown in pieces, so the screen never has to lay out a whole chapter at once. */
+    const val MAX_CHARS = 1500
+
+    fun group(sentences: List<Sentence>): List<Paragraph> {
+        val result = ArrayList<Paragraph>()
+        var first = 0
+        while (first < sentences.size) {
+            val head = sentences[first]
+            val starts = ArrayList<Int>()
+            starts.add(0)
+            var length = head.text.length
+            var last = first
+            while (last + 1 < sentences.size) {
+                val next = sentences[last + 1]
+                if (next.paragraph || next.heading != head.heading || length + 1 + next.text.length > MAX_CHARS) break
+                starts.add(length + 1)
+                length += 1 + next.text.length
+                last++
+            }
+            result.add(Paragraph(first, last, head.heading, indent = head.paragraph && !head.heading, starts = starts.toIntArray()))
+            first = last + 1
+        }
+        return result
+    }
+
+    /** Index in [paragraphs] of the one that holds [sentence]. */
+    fun indexOf(paragraphs: List<Paragraph>, sentence: Int): Int {
+        var low = 0
+        var high = paragraphs.size - 1
+        while (low < high) {
+            val mid = (low + high + 1) / 2
+            if (paragraphs[mid].first <= sentence) low = mid else high = mid - 1
+        }
+        return low
+    }
+}
+
+/** Finds the place of a sentence again after a book's text was split anew. */
+object PositionMapper {
+    fun map(old: List<String>, position: Int, new: List<Sentence>): Int {
+        if (new.isEmpty() || old.isEmpty()) return 0
+        val guess = (position.toLong() * new.size / old.size).toInt().coerceIn(0, new.size - 1)
+        val probe = old.getOrNull(position)?.take(30) ?: return guess
+        var best = -1
+        for (i in new.indices) {
+            if (probe in new[i].text && (best < 0 || kotlin.math.abs(i - guess) < kotlin.math.abs(best - guess))) best = i
+        }
+        return if (best >= 0) best else guess
     }
 }

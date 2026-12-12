@@ -1,6 +1,7 @@
 package bg.pdftospeech.text
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -88,12 +89,87 @@ class TextProcessingTest {
         )
         assertEquals(
             listOf(
-                Sentence("Първа страница.", 1),
+                Sentence("Първа страница.", 1, paragraph = true),
                 Sentence("Изречението продължава на втората страница.", 1),
                 Sentence("Тук е второто.", 2),
                 Sentence("Четвърта страница.", 4),
             ),
             BookTextBuilder.build(pages),
         )
+    }
+
+    @Test
+    fun recognizesHeadings() {
+        for (line in listOf("Глава първа", "ГЛАВА XII", "Част 2", "Глава 5. Бурята", "ЕПИЛОГ", "Пролог", "IV", "ЗАВРЪЩАНЕТО НА ЦАРЯ")) {
+            assertTrue(line, Headings.isHeading(line))
+        }
+        for (line in listOf("Част от хората бяха дошли рано", "— ПОМОЩ!", "Той каза: НЕ.", "Глава", "Имало едно време един цар", "глава първа")) {
+            assertFalse(line, Headings.isHeading(line))
+        }
+    }
+
+    @Test
+    fun headingBecomesItsOwnSentence() {
+        val book = BookTextBuilder.build(listOf("Глава първа\nИмало едно време един цар. Той бил\nдобър.\nГлава втора\nМинали години."))
+        assertEquals(listOf("Глава първа", "Имало едно време един цар.", "Той бил добър.", "Глава втора", "Минали години."), book.map { it.text })
+        assertEquals(listOf(true, false, false, true, false), book.map { it.heading })
+        assertEquals(listOf(true, true, false, true, true), book.map { it.paragraph })
+    }
+
+    @Test
+    fun paragraphMarksStartParagraphsOnlyAfterAFinishedSentence() {
+        val m = TextCleaner.PARAGRAPH_MARK
+        // The reader marks the top of every page; the sentence that runs over the page break must stay whole.
+        val book = BookTextBuilder.build(listOf("${m}Първо изречение. Второ\nизречение.\n${m}— Нов абзац — каза той и про-", "${m}дължи нататък.\n${m}Трети абзац."))
+        assertEquals(listOf("Първо изречение.", "Второ изречение.", "— Нов абзац — каза той и продължи нататък.", "Трети абзац."), book.map { it.text })
+        assertEquals(listOf(true, false, true, true), book.map { it.paragraph })
+        assertEquals(listOf(1, 1, 1, 2), book.map { it.page })
+    }
+
+    @Test
+    fun dropsRunningHeadersButKeepsChapterTitle() {
+        val pages = (1..10).map { n ->
+            val chapter = if (n <= 5) "ГЛАВА ПЪРВА" else "ГЛАВА ВТОРА"
+            "$n ИВАН ВАЗОВ\n" + (if (n % 2 == 0) "$chapter\n" else "") + "Текст на страница номер $n.\nПод игото $n"
+        }
+        // Even pages: author on top, then the chapter name as the second line (not an edge) - kept as written.
+        val text = BookTextBuilder.build(pages).map { it.text }
+        assertFalse(text.any { "ВАЗОВ" in it })
+        assertFalse(text.any { "Под игото" in it })
+        assertEquals(10, text.count { it.startsWith("Текст на страница") })
+    }
+
+    @Test
+    fun chapterNameRepeatedOnTopOfPagesIsReadOnce() {
+        val pages = (1..20).map { n -> (if (n in 4..8) "БУРЯТА\n" else "") + "Текст на страница номер $n." }
+        val text = BookTextBuilder.build(pages).map { it.text }
+        assertEquals(1, text.count { it == "БУРЯТА" })
+        assertEquals("БУРЯТА", text[3])
+    }
+
+    @Test
+    fun groupsSentencesIntoParagraphs() {
+        val s = listOf(
+            Sentence("Заглавие", 1, paragraph = true, heading = true),
+            Sentence("Едно.", 1, paragraph = true), Sentence("Две.", 1), Sentence("Три.", 1, paragraph = true),
+        )
+        val p = Paragraphs.group(s)
+        assertEquals(listOf(0 to 0, 1 to 2, 3 to 3), p.map { it.first to it.last })
+        assertTrue(p[0].heading)
+        assertEquals(6, p[1].offsetOf(2))
+        assertEquals(1, p[1].sentenceAt(5))
+        assertEquals(2, p[1].sentenceAt(6))
+        assertEquals(1, Paragraphs.indexOf(p, 2))
+        assertEquals(2, Paragraphs.indexOf(p, 3))
+        val long = Paragraphs.group(List(40) { Sentence("x".repeat(99) + ".", 1) })
+        assertTrue(long.size > 1 && long.all { it.last - it.first < 15 })
+    }
+
+    @Test
+    fun findsThePlaceAgainAfterResplitting() {
+        val old = listOf("Глава първа Имало едно време един цар.", "Той бил добър.", "Минали години.")
+        val new = listOf("Глава първа", "Имало едно време един цар.", "Той бил добър.", "Минали години.").map { Sentence(it, 1) }
+        assertEquals(2, PositionMapper.map(old, 1, new))
+        assertEquals(3, PositionMapper.map(old, 2, new))
     }
 }
