@@ -128,6 +128,90 @@ class BgmttsTest {
         writeWav(File(outDir, "hello_man.wav"), tts.synthesize(text, Bgmtts.Voice.MAN))
     }
 
+    /** Pitch (Hz) of every voiced 40 ms frame, found from the strongest repetition in the wave. */
+    private fun pitches(audio: FloatArray): List<Double> {
+        val rate = Bgmtts.SAMPLE_RATE
+        val frame = rate / 25
+        val result = ArrayList<Double>()
+        var at = 0
+        while (at + frame * 2 < audio.size) {
+            var energy = 0.0
+            for (i in 0 until frame) energy += audio[at + i].toDouble() * audio[at + i]
+            if (energy / frame > 1e-4) {
+                var bestLag = 0
+                var best = 0.0
+                for (lag in rate / 450..rate / 60) {
+                    var c = 0.0
+                    var e2 = 0.0
+                    for (i in 0 until frame) {
+                        c += audio[at + i].toDouble() * audio[at + i + lag]
+                        e2 += audio[at + i + lag].toDouble() * audio[at + i + lag]
+                    }
+                    val normalized = c / kotlin.math.sqrt(energy * e2 + 1e-12)
+                    if (normalized > best + 0.02) { // prefer the shortest period among equally good ones
+                        best = normalized
+                        bestLag = lag
+                    }
+                }
+                if (best > 0.6) result.add(rate.toDouble() / bestLag)
+            }
+            at += frame / 2
+        }
+        return result
+    }
+
+    private fun median(values: List<Double>) = values.sorted()[values.size / 2]
+
+    /** Spread of the pitch in semitones: the distance between the 10th and the 90th percentile. */
+    private fun spread(values: List<Double>): Double {
+        val sorted = values.sorted()
+        return 12 * kotlin.math.ln(sorted[sorted.size * 9 / 10] / sorted[sorted.size / 10]) / kotlin.math.ln(2.0)
+    }
+
+    /** Difference between loud and quiet moments: standard deviation of the level (dB) of the audible 40 ms frames. */
+    private fun dynamics(audio: FloatArray): Double {
+        val frame = Bgmtts.SAMPLE_RATE / 25
+        val levels = (0 until audio.size / frame).map { f ->
+            var e = 0.0
+            for (i in 0 until frame) e += audio[f * frame + i].toDouble() * audio[f * frame + i]
+            10 * kotlin.math.log10(e / frame + 1e-12)
+        }.filter { it > -45 }
+        val mean = levels.average()
+        return kotlin.math.sqrt(levels.sumOf { (it - mean) * (it - mean) } / levels.size)
+    }
+
+    @Test
+    fun styleChangesMelodyPitchAndPauses() {
+        assertTrue("the decoder accepts the melody controls", tts.melodyControl)
+        val text = "Но един ден, точно по обяд, в двореца пристигнал непознат пътник с дълга сива брада. Никой не знаел откъде идва! Какво ли търсел тук?"
+        val outDir = File(System.getProperty("bgmtts.out")).apply { mkdirs() }
+        for (voice in Bgmtts.Voice.entries) {
+            fun say(name: String, style: Bgmtts.Style): FloatArray =
+                tts.synthesize(text, voice, 1f, style).also { writeWav(File(outDir, "style_${voice.name.lowercase()}_$name.wav"), it) }
+            val normal = say("normal", Bgmtts.Style())
+            val flat = say("flat", Bgmtts.Style(intonation = 0.5f))
+            val lively = say("lively", Bgmtts.Style(intonation = 1.5f))
+            val high = say("high", Bgmtts.Style(pitch = 2f))
+            val low = say("low", Bgmtts.Style(pitch = -2f))
+            val strong = say("strong", Bgmtts.Style(energy = 1.5f))
+            val soft = say("soft", Bgmtts.Style(energy = 0.5f))
+            val slowPauses = say("pauses", Bgmtts.Style(pauses = 2f))
+            val p = pitches(normal)
+            println("$voice: median %.0f Hz, spread %.1f st (flat %.1f, lively %.1f); +2 st -> %.0f Hz, -2 st -> %.0f Hz".format(
+                median(p), spread(p), spread(pitches(flat)), spread(pitches(lively)), median(pitches(high)), median(pitches(low))))
+            println("$voice: dynamics %.1f dB (soft %.1f, strong %.1f); %.2f s, with double pauses %.2f s; peaks %.2f %.2f %.2f".format(
+                dynamics(normal), dynamics(soft), dynamics(strong), normal.size / 24000.0, slowPauses.size / 24000.0,
+                lively.maxOf { kotlin.math.abs(it) }, strong.maxOf { kotlin.math.abs(it) }, high.maxOf { kotlin.math.abs(it) }))
+            assertTrue("flatter", spread(pitches(flat)) < spread(p) * 0.8)
+            assertTrue("livelier", spread(pitches(lively)) > spread(p) * 1.2)
+            assertEquals("two semitones up", 2.0, 12 * kotlin.math.ln(median(pitches(high)) / median(p)) / kotlin.math.ln(2.0), 0.7)
+            assertEquals("two semitones down", -2.0, 12 * kotlin.math.ln(median(pitches(low)) / median(p)) / kotlin.math.ln(2.0), 0.7)
+            assertTrue("longer pauses", slowPauses.size > normal.size + Bgmtts.SAMPLE_RATE)
+            // The words themselves keep their tempo: only pauses were added.
+            assertEquals(normal.size.toDouble(), flat.size.toDouble(), Bgmtts.SAMPLE_RATE * 0.3)
+        }
+    }
+
     @Test
     fun survivesOddInput() {
         for (text in listOf("?", "...", "т", "café déjà vu", "Ctrl+C и 2+2=4", "ЫЭЁ ыэё", "😀 ok", "a", "1234567890123456789012345", "—", "  ")) {

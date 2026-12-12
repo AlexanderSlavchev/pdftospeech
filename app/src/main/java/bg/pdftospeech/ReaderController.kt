@@ -14,14 +14,17 @@ import android.os.PowerManager
 import android.os.SystemClock
 import bg.pdftospeech.data.Book
 import bg.pdftospeech.data.Library
+import bg.pdftospeech.pdf.CoverRenderer
 import bg.pdftospeech.pdf.PdfTextExtractor
 import bg.pdftospeech.text.PositionMapper
 import bg.pdftospeech.text.Sentence
+import bg.pdftospeech.text.Stress
 import bg.pdftospeech.tts.AndroidTtsEngine
 import bg.pdftospeech.tts.BgmttsEngine
 import bg.pdftospeech.tts.EngineStatus
 import bg.pdftospeech.tts.SpeechEngine
 import bg.pdftospeech.tts.SpeechListener
+import bg.pdftospeech.tts.SpeechStyle
 import bg.pdftospeech.tts.VoiceOption
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -88,10 +91,24 @@ class ReaderController(private val app: Application) : SpeechListener {
     val sleepAt: StateFlow<Long?> = _sleepAt
     private var sleepJob: Job? = null
 
+    private val _style = MutableStateFlow(library.style)
+    val style: StateFlow<SpeechStyle> = _style
+
+    /** The reader's stress corrections: lower-case word -> position of the stressed vowel. */
+    private val _stress = MutableStateFlow(library.stress)
+    val stress: StateFlow<Map<String, Int>> = _stress
+
+    /** Grows by one whenever a cover picture is drawn, so the list of books shows it. */
+    private val _covers = MutableStateFlow(0)
+    val covers: StateFlow<Int> = _covers
+
     private val neuralEngine = BgmttsEngine(app)
     private var systemEngine: SpeechEngine? = null
     private var systemJobs: List<Job> = emptyList()
     private var loadJob: Job? = null
+
+    /** A sample asked for while the voice was still loading. */
+    private var pendingSample: (() -> Unit)? = null
 
     /** Index of the last sentence handed to the engine. */
     private var queuedUpTo = -1
@@ -117,10 +134,20 @@ class ReaderController(private val app: Application) : SpeechListener {
     init {
         neuralEngine.listener = this
         neuralEngine.setRate(_rate.value)
+        neuralEngine.setStyle(_style.value)
         neuralEngine.setVoice(_voice.value.removePrefix(NEURAL))
         if (usesNeural) neuralEngine.ensureLoaded()
         scope.launch { neuralEngine.status.collect { refreshEngineState() } }
         startSystemEngine()
+        scope.launch { library.books().forEach { drawCover(it.uri) } }
+    }
+
+    fun coverFile(book: Book) = library.coverFile(book.uri)
+
+    private suspend fun drawCover(uri: String) {
+        val file = library.coverFile(uri)
+        if (file.exists()) return
+        if (withContext(Dispatchers.IO) { CoverRenderer.render(app, Uri.parse(uri), file) }) _covers.update { it + 1 }
     }
 
     private fun startSystemEngine() {
@@ -129,6 +156,7 @@ class ReaderController(private val app: Application) : SpeechListener {
         val created = AndroidTtsEngine(app, _voice.value.takeIf { it.startsWith(SYSTEM) }?.removePrefix(SYSTEM))
         created.listener = this
         created.setRate(_rate.value)
+        created.setStyle(_style.value)
         systemEngine = created
         systemJobs = listOf(
             scope.launch { created.status.collect { refreshEngineState() } },
@@ -140,6 +168,11 @@ class ReaderController(private val app: Application) : SpeechListener {
         _voices.value = neuralEngine.voices.value.map { it.copy(id = NEURAL + it.id) } +
             systemEngine?.voices?.value.orEmpty().map { it.copy(id = SYSTEM + it.id) }
         _engineStatus.value = engine?.status?.value ?: EngineStatus.INITIALIZING
+        if (_engineStatus.value != EngineStatus.INITIALIZING) {
+            val sample = pendingSample
+            pendingSample = null
+            sample?.invoke()
+        }
     }
 
     /** Called when the app returns to the foreground: the user may have just installed a system voice. */
@@ -148,7 +181,8 @@ class ReaderController(private val app: Application) : SpeechListener {
         if (status == EngineStatus.NO_BULGARIAN_VOICE || status == EngineStatus.FAILED) startSystemEngine()
     }
 
-    fun openBook(uri: Uri) {
+    /** [autoPlay] starts reading as soon as the book is open (the "Continue" button). */
+    fun openBook(uri: Uri, autoPlay: Boolean = false) {
         pause()
         loadJob?.cancel()
         val app = app
@@ -200,6 +234,8 @@ class ReaderController(private val app: Application) : SpeechListener {
                     current = saved.position,
                     noText = sentences.isEmpty(),
                 )
+                launch { drawCover(key) }
+                if (autoPlay) play()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -241,7 +277,7 @@ class ReaderController(private val app: Application) : SpeechListener {
         _state.update { it.copy(playing = true, buffering = true, error = null) }
         PlaybackService.start(app)
         claimMediaButtons()
-        engine.enqueue(s.current, s.sentences[s.current].text, flush = true)
+        engine.enqueue(s.current, spoken(s.sentences[s.current].text), flush = true)
         queuedUpTo = s.current
         queueAhead(s.current)
     }
@@ -283,7 +319,48 @@ class ReaderController(private val app: Application) : SpeechListener {
         }
     }
 
+    /** The text as it is handed to the voice: with the reader's stress corrections, which only the neural voices understand. */
+    private fun spoken(text: String): String = if (usesNeural) Stress.apply(text, _stress.value) else text
+
+    /**
+     * Stops reading and says [text] (by default the sentence the reader is at) with the current voice and
+     * settings, so a change can be heard at once.
+     */
+    fun playSample(text: String? = null, applyCorrections: Boolean = true) {
+        val engine = engine ?: return
+        pause()
+        if (_engineStatus.value == EngineStatus.INITIALIZING) { // the voice was just chosen and is still loading
+            pendingSample = { playSample(text, applyCorrections) }
+            return
+        }
+        if (_engineStatus.value != EngineStatus.READY) return
+        val s = _state.value
+        val sample = text ?: s.sentences.getOrNull(s.current)?.text?.take(220) ?: SAMPLE_TEXT
+        audioManager.requestAudioFocus(focusRequest)
+        claimMediaButtons()
+        engine.enqueue(SAMPLE_ID, if (applyCorrections) spoken(sample) else sample, flush = true)
+    }
+
+    fun setStyle(style: SpeechStyle) {
+        _style.value = style
+        library.style = style
+        neuralEngine.setStyle(style)
+        systemEngine?.setStyle(style)
+    }
+
+    /** Sets where the stress of [word] falls ([index] of the vowel in it); null goes back to the voice's own choice. */
+    fun setStress(word: String, index: Int?) {
+        val key = word.lowercase()
+        val updated = if (index == null) _stress.value - key else _stress.value + (key to index)
+        _stress.value = updated
+        library.stress = updated
+        restartCurrentIfPlaying()
+    }
+
+    val usesNeuralVoice: Boolean get() = usesNeural
+
     fun pause() {
+        pendingSample = null
         resumeOnFocusGain = false
         halt()
         audioManager.abandonAudioFocusRequest(focusRequest)
@@ -407,7 +484,7 @@ class ReaderController(private val app: Application) : SpeechListener {
         val target = minOf(speaking + 1, sentences.size - 1)
         while (queuedUpTo < target) {
             queuedUpTo++
-            engine?.enqueue(queuedUpTo, sentences[queuedUpTo].text, flush = false)
+            engine?.enqueue(queuedUpTo, spoken(sentences[queuedUpTo].text), flush = false)
         }
     }
 
@@ -419,11 +496,16 @@ class ReaderController(private val app: Application) : SpeechListener {
     }
 
     override fun onDone(id: Int) {
+        if (id == SAMPLE_ID) {
+            if (!_state.value.playing) audioManager.abandonAudioFocusRequest(focusRequest)
+            return
+        }
         val s = _state.value
         if (s.playing && id >= s.sentences.size - 1) pause()
     }
 
     override fun onError(id: Int) {
+        if (id == SAMPLE_ID) return
         halt("Гласът не успя да прочете текста. Опитайте с друг глас от „Глас“ горе вдясно.")
         audioManager.abandonAudioFocusRequest(focusRequest)
     }
@@ -451,6 +533,8 @@ class ReaderController(private val app: Application) : SpeechListener {
         const val NEURAL = "neural:"
         const val SYSTEM = "system:"
         const val MIN_FONT = 14
+        private const val SAMPLE_ID = -1
+        private const val SAMPLE_TEXT = "Имало едно време един цар, който живеел в голям дворец. Какво ли го очаквало?"
         const val MAX_FONT = 32
         private const val MAX_SESSION_MS = 8 * 60 * 60 * 1000L
         private const val DEFAULT_VOICE = NEURAL + BgmttsEngine.WOMAN

@@ -172,4 +172,16 @@ class TextProcessingTest {
         assertEquals(2, PositionMapper.map(old, 1, new))
         assertEquals(3, PositionMapper.map(old, 2, new))
     }
+
+    @Test
+    fun appliesStressCorrections() {
+        val fixes = mapOf("вълна" to 4, "пара" to 1)
+        assertEquals("Голяма вълна\u0300 заля брега. Па\u0300ра излизаше.", Stress.apply("Голяма вълна заля брега. Пара излизаше.", fixes))
+        assertEquals("ВЪЛНА\u0300, вълнат", Stress.apply("ВЪЛНА, вълнат", fixes))
+        assertEquals("въ\u0300лна", Stress.apply("въ\u0300лна", fixes)) // already marked by hand
+        assertEquals(listOf(1, 4), Stress.vowels("вълна"))
+        assertEquals(7..11, Stress.wordAt("Голяма вълна заля", 9))
+        assertEquals(7..11, Stress.wordAt("Голяма вълна заля", 12))
+        assertEquals(null, Stress.wordAt("a  b", 1))
+    }
 }

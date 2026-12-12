@@ -93,6 +93,7 @@ import bg.pdftospeech.ReaderState
 import bg.pdftospeech.text.Paragraph
 import bg.pdftospeech.text.Paragraphs
 import bg.pdftospeech.text.Sentence
+import bg.pdftospeech.text.Stress
 import bg.pdftospeech.tts.EngineStatus
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -101,10 +102,12 @@ import java.util.Locale
 @Composable
 fun ReaderScreen(reader: ReaderController, state: ReaderState) {
     val engineStatus by reader.engineStatus.collectAsStateWithLifecycle()
-    val voices by reader.voices.collectAsStateWithLifecycle()
     val selectedVoice by reader.voice.collectAsStateWithLifecycle()
     var menuOpen by remember { mutableStateOf(false) }
     val hasText = state.sentences.isNotEmpty()
+    var stressWord by remember { mutableStateOf<String?>(null) }
+    if (menuOpen) VoiceSheet(reader, playing = state.playing, onDismiss = { menuOpen = false })
+    stressWord?.let { StressDialog(reader, it, onDismiss = { stressWord = null }) }
 
     Scaffold(
         topBar = {
@@ -119,17 +122,6 @@ fun ReaderScreen(reader: ReaderController, state: ReaderState) {
                     SleepTimerButton(reader)
                     TextSettingsButton(reader)
                     TextButton(onClick = { menuOpen = true }) { Text("Глас") }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        voices.forEach { voice ->
-                            DropdownMenuItem(
-                                text = { Text(if (voice.id == selectedVoice) "✓ ${voice.label}" else voice.label) },
-                                onClick = {
-                                    menuOpen = false
-                                    reader.setVoice(voice.id)
-                                },
-                            )
-                        }
-                    }
                 },
             )
         },
@@ -150,7 +142,7 @@ fun ReaderScreen(reader: ReaderController, state: ReaderState) {
                     state.error?.let {
                         Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
                     }
-                    BookText(reader, state)
+                    BookText(reader, state, onWord = { stressWord = it })
                 }
             }
         }
@@ -159,7 +151,7 @@ fun ReaderScreen(reader: ReaderController, state: ReaderState) {
 
 /** The book as running text in paragraphs; the sentence being read is highlighted and a tap starts from there. */
 @Composable
-private fun BookText(reader: ReaderController, state: ReaderState) {
+private fun BookText(reader: ReaderController, state: ReaderState, onWord: (String) -> Unit) {
     val fontSize by reader.fontSize.collectAsStateWithLifecycle()
     val paragraphs = remember(state.sentences) { Paragraphs.group(state.sentences) }
     val currentParagraph = Paragraphs.indexOf(paragraphs, state.current)
@@ -195,6 +187,7 @@ private fun BookText(reader: ReaderController, state: ReaderState) {
                 fontSize = fontSize,
                 onLayout = { layouts[index] = it },
                 onTap = reader::seekTo,
+                onWord = onWord,
             )
         }
     }
@@ -208,6 +201,7 @@ private fun ParagraphText(
     fontSize: Int,
     onLayout: (TextLayoutResult) -> Unit,
     onTap: (Int) -> Unit,
+    onWord: (String) -> Unit,
 ) {
     val highlight = SpanStyle(
         background = MaterialTheme.colorScheme.primaryContainer,
@@ -243,9 +237,17 @@ private fun ParagraphText(
             .fillMaxWidth()
             .padding(vertical = if (paragraph.heading) 14.dp else 3.dp)
             .pointerInput(paragraph) {
-                detectTapGestures { position ->
-                    layout?.let { onTap(paragraph.sentenceAt(it.getOffsetForPosition(position))) }
-                }
+                detectTapGestures(
+                    onLongPress = { position ->
+                        // A long press on a word opens the choice of its stress.
+                        val all = layout?.layoutInput?.text?.text ?: return@detectTapGestures
+                        val offset = layout?.getOffsetForPosition(position) ?: return@detectTapGestures
+                        Stress.wordAt(all, offset)?.let { onWord(all.substring(it.first, it.last + 1)) }
+                    },
+                    onTap = { position ->
+                        layout?.let { onTap(paragraph.sentenceAt(it.getOffsetForPosition(position))) }
+                    },
+                )
             },
     )
 }

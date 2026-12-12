@@ -23,6 +23,7 @@ class AndroidTtsEngine(context: Context, private val preferredVoice: String?) : 
     @Volatile
     private var generation = 0
     private var rate = 1.0f
+    private var pitch = 1.0f
     private var released = false
 
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { result ->
@@ -51,6 +52,7 @@ class AndroidTtsEngine(context: Context, private val preferredVoice: String?) : 
         }
         bulgarian.firstOrNull { it.name == preferredVoice }?.let { tts.voice = it }
         tts.setSpeechRate(rate)
+        tts.setPitch(pitch)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String) = dispatch(utteranceId) { onStart(it) }
             override fun onDone(utteranceId: String) = dispatch(utteranceId) { onDone(it) }
@@ -98,6 +100,11 @@ class AndroidTtsEngine(context: Context, private val preferredVoice: String?) : 
     override fun setRate(rate: Float) {
         this.rate = rate
         if (_status.value == EngineStatus.READY) tts.setSpeechRate(rate)
+    }
+
+    override fun setStyle(style: SpeechStyle) {
+        pitch = Math.pow(2.0, style.pitch / 12.0).toFloat()
+        if (_status.value == EngineStatus.READY) tts.setPitch(pitch)
     }
 
     override fun setVoice(id: String) {

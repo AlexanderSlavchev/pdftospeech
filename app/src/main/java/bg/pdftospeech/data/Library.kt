@@ -2,6 +2,7 @@ package bg.pdftospeech.data
 
 import android.content.Context
 import bg.pdftospeech.text.Sentence
+import bg.pdftospeech.tts.SpeechStyle
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -19,6 +20,7 @@ data class Book(
 class Library(context: Context) {
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
     private val textDir = File(context.filesDir, "books").apply { mkdirs() }
+    private val coverDir = File(context.filesDir, "covers").apply { mkdirs() }
 
     fun books(): List<Book> {
         val array = JSONArray(prefs.getString(KEY_BOOKS, "[]"))
@@ -45,7 +47,33 @@ class Library(context: Context) {
         write(books().filter { it.uri != uri })
         textFile(uri).delete()
         legacyTextFile(uri).delete()
+        coverFile(uri).delete()
     }
+
+    /** Picture of the book's first page; exists once it has been drawn. */
+    fun coverFile(uri: String): File = File(coverDir, hash(uri) + ".jpg")
+
+    var style: SpeechStyle
+        get() = SpeechStyle(
+            intonation = prefs.getFloat("style_intonation", 1f),
+            pauses = prefs.getFloat("style_pauses", 1f),
+            energy = prefs.getFloat("style_energy", 1f),
+            pitch = prefs.getFloat("style_pitch", 0f),
+        )
+        set(value) = prefs.edit()
+            .putFloat("style_intonation", value.intonation)
+            .putFloat("style_pauses", value.pauses)
+            .putFloat("style_energy", value.energy)
+            .putFloat("style_pitch", value.pitch)
+            .apply()
+
+    /** Stress corrections: lower-case word -> position of the stressed vowel in it. */
+    var stress: Map<String, Int>
+        get() {
+            val o = JSONObject(prefs.getString(KEY_STRESS, "{}") ?: "{}")
+            return o.keys().asSequence().associateWith { o.getInt(it) }
+        }
+        set(value) = prefs.edit().putString(KEY_STRESS, JSONObject(value).toString()).apply()
 
     private fun write(books: List<Book>) {
         val array = JSONArray()
@@ -140,6 +168,7 @@ class Library(context: Context) {
         const val KEY_RATE = "rate"
         const val KEY_VOICE = "voice"
         const val KEY_FONT = "font"
+        const val KEY_STRESS = "stress"
         const val KEY_THEME = "theme"
     }
 }

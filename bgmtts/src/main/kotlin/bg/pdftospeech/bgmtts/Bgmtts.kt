@@ -20,10 +20,41 @@ class Bgmtts(textModel: ByteArray, decoderModel: ByteArray, stressModel: ByteArr
 
     enum class Voice(internal val index: Long) { WOMAN(0), MAN(1) }
 
+    /**
+     * How the text is performed; every value is 1 (or 0 for [pitch]) for the model's own reading.
+     *
+     * @param intonation how far the melody of a sentence rises and falls: below 1 flatter, above 1 livelier
+     * @param pitch the whole voice lower or higher, in semitones
+     * @param energy how strongly loud and quiet places differ
+     * @param pauses length of the pauses at punctuation and between sentences
+     */
+    data class Style(val intonation: Float = 1f, val pitch: Float = 0f, val energy: Float = 1f, val pauses: Float = 1f)
+
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val options = OrtSession.SessionOptions().apply { if (threads > 0) setIntraOpNumThreads(threads) }
     private val text: OrtSession = env.createSession(textModel, options)
-    private val decoder: OrtSession = env.createSession(decoderModel, options)
+    private val patchedDecoder: ByteArray? = try {
+        DecoderPatch.apply(decoderModel)
+    } catch (e: RuntimeException) {
+        null
+    }
+
+    /** False when the decoder could not be prepared for [Style]: intonation, pitch and energy then have no effect. */
+    val melodyControl: Boolean
+    private val decoder: OrtSession
+
+    init {
+        var session: OrtSession? = null
+        if (patchedDecoder != null) {
+            session = try {
+                env.createSession(patchedDecoder, options)
+            } catch (e: Exception) {
+                null
+            }
+        }
+        melodyControl = session != null
+        decoder = session ?: env.createSession(decoderModel, options)
+    }
     private val stress: OrtSession = env.createSession(stressModel, options)
 
     private val data = BgData()
@@ -39,12 +70,12 @@ class Bgmtts(textModel: ByteArray, decoderModel: ByteArray, stressModel: ByteArr
 
     /** Mono float audio at [SAMPLE_RATE]. [speed] 1.0 is normal; the model sounds best between 0.7 and 1.2. */
     @Synchronized
-    fun synthesize(input: String, voice: Voice, speed: Float = 1f): FloatArray {
+    fun synthesize(input: String, voice: Voice, speed: Float = 1f, style: Style = Style()): FloatArray {
         require(speed.isFinite() && speed > 0f) { "speed must be a positive number" }
         if (input.isBlank()) return FloatArray(0)
         val spoken = normalizer.aloneText(input) ?: input
         val stressed = tagger.stressText(spoken.trim())
-        val chunks = sentences(stressed).map { sentence(it, speed, voice) }
+        val chunks = sentences(stressed).map { sentence(it, speed, voice, style) }
         val out = FloatArray(chunks.sumOf { it.size })
         var at = 0
         for (c in chunks) {
@@ -99,13 +130,16 @@ class Bgmtts(textModel: ByteArray, decoderModel: ByteArray, stressModel: ByteArr
     }
 
     /** Frames (25 ms each) per token from the predicted durations. */
-    private fun frames(ids: LongArray, dur: FloatBuffer, speed: Float): IntArray {
+    private fun frames(ids: LongArray, dur: FloatBuffer, speed: Float, pauses: Float): IntArray {
         val n = ids.size
         val d = IntArray(n)
         var sum = 0.0
         var prev = 0.0
         for (i in 0 until n) {
-            sum += dur.get(i).toDouble() / speed
+            // A pause inside a sentence is the time the model gives to a punctuation mark and the space after it.
+            val id = ids[i].toInt()
+            val pause = id in punct || (id == space && i > 0 && ids[i - 1].toInt() in punct)
+            sum += dur.get(i).toDouble() / speed * (if (pause) pauses else 1f)
             val cum = Math.rint(sum) // cumulative rounding keeps the exact tempo
             d[i] = max(1.0, cum - prev).toInt()
             prev = cum
@@ -119,7 +153,7 @@ class Bgmtts(textModel: ByteArray, decoderModel: ByteArray, stressModel: ByteArr
         return d
     }
 
-    private fun sentence(s: String, speed: Float, voice: Voice): FloatArray {
+    private fun sentence(s: String, speed: Float, voice: Voice, style: Style): FloatArray {
         val ipa = frontend.textToIpa(s).replace('-', ' ')
         val ids = LongArray(ipa.length + 1)
         var count = 1
@@ -131,7 +165,7 @@ class Bgmtts(textModel: ByteArray, decoderModel: ByteArray, stressModel: ByteArr
         try {
             text.run(mapOf("tokens" to tokenTensor, "voice" to voiceTensor), setOf("dur", "h", "t_en")).use { encoded ->
                 val dur = (encoded.get("dur").get() as OnnxTensor).floatBuffer
-                val d = frames(tokens, dur, speed)
+                val d = frames(tokens, dur, speed, style.pauses.coerceIn(0.3f, 3f))
                 val total = d.sum()
                 val alignment = FloatBuffer.allocate(count * total)
                 var frame = 0
@@ -142,17 +176,32 @@ class Bgmtts(textModel: ByteArray, decoderModel: ByteArray, stressModel: ByteArr
                     }
                 }
                 OnnxTensor.createTensor(env, alignment, longArrayOf(1, count.toLong(), total.toLong())).use { aln ->
-                    val inputs = mapOf(
+                    val inputs = hashMapOf(
                         "h" to encoded.get("h").get() as OnnxTensor,
                         "t_en" to encoded.get("t_en").get() as OnnxTensor,
                         "aln" to aln,
                         "voice" to voiceTensor,
                     )
-                    decoder.run(inputs, setOf("wav")).use { decoded ->
-                        val buffer = (decoded[0] as OnnxTensor).floatBuffer
-                        val wav = FloatArray(max(0, buffer.remaining() - 50))
-                        buffer.get(wav)
-                        return pauseFit(wav, s, speed)
+                    val extra = ArrayList<OnnxTensor>()
+                    if (melodyControl) {
+                        fun one(name: String, value: Float) {
+                            val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(value)), longArrayOf(1))
+                            extra.add(tensor)
+                            inputs[name] = tensor
+                        }
+                        one(DecoderPatch.RANGE, style.intonation.coerceIn(0f, 2.5f))
+                        one(DecoderPatch.SHIFT, style.pitch.coerceIn(-6f, 6f) * SEMITONE)
+                        one(DecoderPatch.ENERGY, style.energy.coerceIn(0f, 2.5f))
+                    }
+                    try {
+                        decoder.run(inputs, setOf("wav")).use { decoded ->
+                            val buffer = (decoded[0] as OnnxTensor).floatBuffer
+                            val wav = FloatArray(max(0, buffer.remaining() - 50))
+                            buffer.get(wav)
+                            return pauseFit(wav, s, speed / style.pauses.coerceIn(0.3f, 3f))
+                        }
+                    } finally {
+                        extra.forEach { it.close() }
                     }
                 }
             }
@@ -189,6 +238,10 @@ class Bgmtts(textModel: ByteArray, decoderModel: ByteArray, stressModel: ByteArr
             }
         }
         if (first < 0) return w
+        if (peak > 0.95f) { // strong accents can go over full scale; turn the sentence down instead of clipping it
+            val gain = 0.95f / peak
+            for (i in w.indices) w[i] *= gain
+        }
         val from = max(0, first * BLOCK - KEEP)
         val to = min(w.size, (last + 1) * BLOCK + KEEP)
         val mark = trailingQuotes.replace(s, "").lastOrNull()
@@ -208,6 +261,7 @@ class Bgmtts(textModel: ByteArray, decoderModel: ByteArray, stressModel: ByteArr
         private const val BLOCK = 240
         private const val KEEP = 1440
         private const val WORD_GAP = 1
+        private const val SEMITONE = 0.057762265f // ln(2) / 12
         private val END_PAUSE = mapOf('.' to 0.65, '?' to 0.8, '!' to 0.8, '…' to 1.05)
     }
 }

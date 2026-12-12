@@ -44,6 +44,9 @@ class BgmttsEngine(context: Context) : SpeechEngine {
     private var rate = 1.0f
 
     @Volatile
+    private var style = Bgmtts.Style()
+
+    @Volatile
     private var released = false
     private var loadStarted = false
     private var tts: Bgmtts? = null
@@ -75,7 +78,7 @@ class BgmttsEngine(context: Context) : SpeechEngine {
             val engine = tts
             val audio = try {
                 // Above 1.2x the model is asked for its normal tempo and the player speeds it up with the pitch kept.
-                engine?.synthesize(text, voice, modelSpeed(rate))
+                engine?.synthesize(text, voice, modelSpeed(rate), style)
             } catch (e: Throwable) {
                 null
             }
@@ -148,6 +151,10 @@ class BgmttsEngine(context: Context) : SpeechEngine {
 
     override fun setVoice(id: String) {
         voice = if (id == MAN) Bgmtts.Voice.MAN else Bgmtts.Voice.WOMAN
+    }
+
+    override fun setStyle(style: SpeechStyle) {
+        this.style = Bgmtts.Style(intonation = style.intonation, pitch = style.pitch, energy = style.energy, pauses = style.pauses)
     }
 
     override fun release() {

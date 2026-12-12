@@ -6,6 +6,16 @@ enum class EngineStatus { INITIALIZING, READY, NO_BULGARIAN_VOICE, FAILED }
 
 data class VoiceOption(val id: String, val label: String)
 
+/**
+ * How the text is performed; 1 (0 for [pitch]) is the voice's own way of reading.
+ *
+ * @param intonation how far the melody rises and falls
+ * @param pauses length of the pauses at punctuation and between sentences
+ * @param energy how strongly loud and quiet places differ
+ * @param pitch the whole voice lower or higher, in semitones
+ */
+data class SpeechStyle(val intonation: Float = 1f, val pauses: Float = 1f, val energy: Float = 1f, val pitch: Float = 0f)
+
 interface SpeechListener {
     fun onStart(id: Int)
     fun onDone(id: Int)
@@ -27,5 +37,8 @@ interface SpeechEngine {
     fun stop()
     fun setRate(rate: Float)
     fun setVoice(id: String)
+
+    /** Engines apply what they can of the style; the phone's own voices only know pitch. */
+    fun setStyle(style: SpeechStyle)
     fun release()
 }

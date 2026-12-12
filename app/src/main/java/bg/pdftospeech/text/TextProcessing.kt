@@ -360,3 +360,54 @@ object PositionMapper {
         return if (best >= 0) best else guess
     }
 }
+
+/** The reader's own corrections of where the stress of a word falls. */
+object Stress {
+    /** Written after the stressed vowel; the neural voice reads it as "the stress is here". */
+    const val MARK = '\u0300'
+    private const val VOWELS = "аъоуеиюяѝАЪОУЕИЮЯЍ"
+
+    fun isVowel(c: Char): Boolean = c in VOWELS
+
+    /** Positions in [word] of the vowels that can carry the stress. */
+    fun vowels(word: String): List<Int> = word.indices.filter { isVowel(word[it]) }
+
+    fun mark(word: String, index: Int): String = word.substring(0, index + 1) + MARK + word.substring(index + 1)
+
+    /** Start and end (exclusive) of the Cyrillic word around [offset] in [text], or null when there is none. */
+    fun wordAt(text: String, offset: Int): IntRange? {
+        fun letter(i: Int) = i in text.indices && text[i] in '\u0400'..'\u04FF'
+        var at = offset.coerceIn(0, maxOf(0, text.length - 1))
+        if (!letter(at) && letter(at - 1)) at--
+        if (!letter(at)) return null
+        var start = at
+        while (letter(start - 1)) start--
+        var end = at
+        while (letter(end + 1)) end++
+        return start..end
+    }
+
+    /**
+     * Puts the stress mark into every word of [text] found in [corrections]
+     * (lower-case word -> position of its stressed vowel). Words that already carry a mark are left alone.
+     */
+    fun apply(text: String, corrections: Map<String, Int>): String {
+        if (corrections.isEmpty()) return text
+        val out = StringBuilder(text.length + 8)
+        var i = 0
+        while (i < text.length) {
+            if (text[i] !in '\u0400'..'\u04FF') {
+                out.append(text[i++])
+                continue
+            }
+            var end = i
+            while (end < text.length && text[end] in '\u0400'..'\u04FF') end++
+            val word = text.substring(i, end)
+            val index = corrections[word.lowercase()]
+            val marked = end < text.length && (text[end] == MARK || text[end] == '\u0301')
+            out.append(if (index != null && !marked && index < word.length) mark(word, index) else word)
+            i = end
+        }
+        return out.toString()
+    }
+}
