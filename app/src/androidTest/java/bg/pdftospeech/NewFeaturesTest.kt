@@ -75,13 +75,58 @@ class NewFeaturesTest {
             assertEquals(listOf(200, 130), widths())
             assertEquals(setOf("p0002.txt"), ocr.list()!!.toSet())
 
-            // New pages go to the end and never reuse the number of a deleted one.
+            // New pages go to the end; no text of a deleted page is left to be taken for theirs.
             store.append(uri, listOf(sources[0])) { _, _ -> }
             assertEquals(listOf(200, 130, 120), widths())
-            assertEquals("0004.jpg", store.pages(uri).last().name)
+            assertFalse(File(ocr, ScanStore.key(store.pages(uri).last()) + ".txt").exists())
         } finally {
             store.delete(uri)
             ocr.deleteRecursively()
+        }
+    }
+
+    /** Opens a text file as a book and saves its only chapter as sound, the way the app does it. */
+    @Test
+    fun savesAChapterAsSound() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val reader = (context.applicationContext as ReaderApp).reader
+        val book = File(context.filesDir, "export-test.txt")
+        book.writeText("ГЛАВА I\n\nИмало едно време един цар. Той живеел в голям дворец.\n")
+        val target = File(context.cacheDir, "chapter.m4a")
+        target.delete()
+        fun waitFor(what: String, seconds: Int, done: () -> Boolean) {
+            val end = System.currentTimeMillis() + seconds * 1000L
+            while (!done()) {
+                assertTrue("timed out waiting for $what: ${reader.state.value.error} ${reader.export.value}", System.currentTimeMillis() < end)
+                Thread.sleep(500)
+            }
+        }
+        try {
+            instrumentation.runOnMainSync { reader.openBook(Uri.fromFile(book)) }
+            waitFor("the text", 60) { reader.state.value.sentences.isNotEmpty() && !reader.state.value.loading }
+            val state = reader.state.value
+            assertEquals(listOf("ГЛАВА I"), state.chapters.map { it.title })
+            assertEquals(3, state.sentences.size)
+            assertEquals("export-test", state.book?.title)
+            waitFor("the voice", 300) { reader.engineStatus.value == bg.pdftospeech.tts.EngineStatus.READY }
+            instrumentation.runOnMainSync {
+                assertEquals(0..2, reader.exportRange())
+                reader.exportAudio(Uri.fromFile(target))
+            }
+            waitFor("the recording", 2700) { reader.export.value?.let { it.finished || it.error != null } == true }
+            assertEquals(null, reader.export.value?.error)
+            val extractor = MediaExtractor()
+            extractor.setDataSource(target.path)
+            val seconds = extractor.getTrackFormat(0).getLong(MediaFormat.KEY_DURATION) / 1_000_000.0
+            extractor.release()
+            assertTrue("duration $seconds", seconds in 3.0..15.0)
+        } finally {
+            instrumentation.runOnMainSync {
+                reader.cancelExport()
+                reader.state.value.book?.let { reader.closeBook(); reader.removeBook(it) }
+            }
+            book.delete()
+            target.delete()
         }
     }
 }

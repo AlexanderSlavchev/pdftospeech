@@ -498,14 +498,17 @@ fun ListeningScreen(
                 modifier = Modifier.height(72.dp).semantics { contentDescription = "30 секунди напред" },
             ) { Text("+30 с", style = MaterialTheme.typography.titleLarge) }
         }
+        if (state.chapters.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                OutlinedButton(onClick = { reader.stepChapter(-1) }) { Text("‹ Предишна глава", maxLines = 1) }
+                OutlinedButton(onClick = { reader.stepChapter(1) }) { Text("Следваща глава ›", maxLines = 1) }
+            }
+        }
         Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp),
+            Modifier.fillMaxWidth().padding(top = 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (state.chapters.isNotEmpty()) {
-                OutlinedButton(onClick = { reader.stepChapter(-1) }, modifier = Modifier.semantics { contentDescription = "Предишна глава" }) { Text("‹ глава") }
-            }
             SpeedButton(
                 rate = rate,
                 onPick = {
@@ -517,13 +520,11 @@ fun ListeningScreen(
                 Text(
                     when {
                         minutesLeft > 0 -> "Сън: $minutesLeft мин"
-                        atChapterEnd -> "Сън: края на главата"
-                        else -> "Таймер за сън"
-                    }
+                        atChapterEnd -> "Сън: в края на главата"
+                        else -> "Таймер за заспиване"
+                    },
+                    maxLines = 1,
                 )
-            }
-            if (state.chapters.isNotEmpty()) {
-                OutlinedButton(onClick = { reader.stepChapter(1) }, modifier = Modifier.semantics { contentDescription = "Следваща глава" }) { Text("глава ›") }
             }
         }
     }
