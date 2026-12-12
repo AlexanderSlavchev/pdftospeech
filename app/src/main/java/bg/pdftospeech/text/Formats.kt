@@ -11,7 +11,8 @@ import java.nio.charset.CodingErrorAction
 import java.util.zip.ZipInputStream
 
 /** A paragraph or a title of a book whose file says where paragraphs are (EPUB, FB2, DOCX, plain text). */
-class Block(val text: String, val heading: Boolean = false, val image: String? = null)
+/** [level]: for a [heading], its rank as the file gives it (smaller is higher); 0 when the file does not say. */
+class Block(val text: String, val heading: Boolean = false, val image: String? = null, val level: Int = 0)
 
 /** Receives the pictures of a book as they are read from its file; a [Block] names the picture shown at its place. */
 typealias ImageSink = (name: String, bytes: ByteArray) -> Unit
@@ -136,9 +137,14 @@ object Formats {
         val text = StringBuilder()
         var headingDepth = 0
         var wasHeading = false
+        // How deep in nested <section>s we are (FB2), and the rank of the title being read.
+        var sections = 0
+        var headingLevel = 0
+        var wasLevel = 0
         fun flush() {
             val t = TextCleaner.normalize(unescape(text.toString()).replace('\n', ' ').replace('\r', ' '))
-            if (t.isNotEmpty()) blocks.add(Block(t, heading = wasHeading && t.length <= 200))
+            val heading = wasHeading && t.length <= 200
+            if (t.isNotEmpty()) blocks.add(Block(t, heading = heading, level = if (heading) wasLevel else 0))
             text.setLength(0)
         }
         var i = 0
@@ -149,7 +155,10 @@ object Formats {
                 break
             }
             if (lt > i) {
-                if (text.isEmpty()) wasHeading = headingDepth > 0
+                if (text.isEmpty()) {
+                    wasHeading = headingDepth > 0
+                    wasLevel = headingLevel
+                }
                 text.append(s, i, lt)
             }
             if (s.startsWith("<!--", lt)) {
@@ -188,6 +197,17 @@ object Formats {
                 name in headingTags -> {
                     flush()
                     if (!selfClosing) headingDepth = maxOf(0, headingDepth + if (closing) -1 else 1)
+                    if (!closing && !selfClosing) {
+                        headingLevel = when {
+                            name.length == 2 && name[0] == 'h' && name[1].isDigit() -> name[1].digitToInt()
+                            name == "subtitle" -> sections + 2
+                            else -> sections + 1
+                        }
+                    }
+                }
+                name == "section" && !selfClosing -> {
+                    flush()
+                    sections = maxOf(0, sections + if (closing) -1 else 1)
                 }
                 name in blockTags -> flush()
                 name == "br" -> text.append(' ')
@@ -406,7 +426,15 @@ object Formats {
             val clean = TextCleaner.normalize(text.toString())
             if (clean.isNotEmpty()) {
                 val style = docxStyle.find(p.value)?.groupValues?.get(1).orEmpty()
-                blocks.add(Block(clean, heading = docxHeadingStyle.containsMatchIn(style) && clean.length <= 200))
+                val heading = docxHeadingStyle.containsMatchIn(style) && clean.length <= 200
+                // "Heading2", "Заглавие 3": the digit is the rank; "Title" stands above them all, "Subtitle" just under it.
+                val level = when {
+                    !heading -> 0
+                    style.startsWith("subtitle", ignoreCase = true) -> 2
+                    style.startsWith("title", ignoreCase = true) -> 1
+                    else -> (style.lastOrNull { it.isDigit() }?.digitToInt() ?: 1) + 2
+                }
+                blocks.add(Block(clean, heading = heading, level = level))
             }
             if (image != null) for (picture in docxPicture.findAll(p.value)) image(picture.groupValues[1])?.let { blocks.add(Block("", image = it)) }
         }

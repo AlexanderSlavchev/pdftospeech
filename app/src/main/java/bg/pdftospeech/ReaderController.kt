@@ -1,5 +1,7 @@
 package bg.pdftospeech
 
+import bg.pdftospeech.text.ReadingPlan
+import bg.pdftospeech.text.Delivery
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
@@ -155,6 +157,28 @@ class ReaderController(private val app: Application) : SpeechListener {
 
     private val _musicTerms = MutableStateFlow(library.musicTerms)
     val musicTerms: StateFlow<Boolean> = _musicTerms
+
+    private val _smartReading = MutableStateFlow(library.smartReading)
+    val smartReading: StateFlow<Boolean> = _smartReading
+
+    private var plan: ReadingPlan? = null
+
+    /** What every sentence of the open book is (title, speech, note…); made anew when the text changes. */
+    fun planOf(sentences: List<Sentence>): ReadingPlan =
+        plan?.takeIf { it.sentences === sentences } ?: ReadingPlan(sentences).also { plan = it }
+
+    /** Sentence [index] of the open book as the voice gets it, and the way it is to be said. */
+    private fun textFor(sentences: List<Sentence>, index: Int): String =
+        spoken(if (_smartReading.value) planOf(sentences).spoken(index) else sentences[index].text)
+
+    private fun deliveryFor(sentences: List<Sentence>, index: Int): Delivery =
+        if (_smartReading.value) planOf(sentences).delivery(index) else Delivery.PLAIN
+
+    fun setSmartReading(on: Boolean) {
+        _smartReading.value = on
+        library.smartReading = on
+        restartCurrentIfPlaying()
+    }
 
     /** The reader's stress corrections: lower-case word -> position of the stressed vowel. */
     private val _stress = MutableStateFlow(library.stress)
@@ -710,7 +734,7 @@ class ReaderController(private val app: Application) : SpeechListener {
         _state.update { it.copy(playing = true, buffering = true, error = null) }
         PlaybackService.start(app)
         claimMediaButtons()
-        engine.enqueue(s.current, spoken(s.sentences[s.current].text), flush = true)
+        engine.enqueue(s.current, textFor(s.sentences, s.current), flush = true, delivery = deliveryFor(s.sentences, s.current))
         queuedUpTo = s.current
         queueAhead(s.current)
     }
@@ -829,7 +853,8 @@ class ReaderController(private val app: Application) : SpeechListener {
         val range = exportRange() ?: return
         pause()
         exportJob?.cancel()
-        val texts = range.map { spoken(s.sentences[it].text) }
+        val texts = range.map { textFor(s.sentences, it) }
+        val deliveries = range.map { deliveryFor(s.sentences, it) }
         _export.value = ExportState(title = exportTitle(), done = 0, total = texts.size)
         WorkService.start(app)
         exportJob = scope.launch {
@@ -841,7 +866,7 @@ class ReaderController(private val app: Application) : SpeechListener {
                     try {
                         texts.forEachIndexed { index, text ->
                             ensureActive()
-                            val audio = neuralEngine.render(text) ?: throw java.io.IOException("гласът не успя да прочете изречение ${index + 1}")
+                            val audio = neuralEngine.render(text, deliveries[index]) ?: throw java.io.IOException("гласът не успя да прочете изречение ${index + 1}")
                             writer.write(audio)
                             _export.update { it?.copy(done = index + 1) }
                         }
@@ -1087,7 +1112,7 @@ class ReaderController(private val app: Application) : SpeechListener {
         val target = minOf(speaking + 1, sentences.size - 1)
         while (queuedUpTo < target) {
             queuedUpTo++
-            engine?.enqueue(queuedUpTo, spoken(sentences[queuedUpTo].text), flush = false)
+            engine?.enqueue(queuedUpTo, textFor(sentences, queuedUpTo), flush = false, delivery = deliveryFor(sentences, queuedUpTo))
         }
     }
 

@@ -1,5 +1,6 @@
 package bg.pdftospeech.tts
 
+import bg.pdftospeech.text.Delivery
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -69,17 +70,16 @@ class BgmttsEngine(context: Context) : SpeechEngine {
         }
     }
 
-    override fun enqueue(id: Int, text: String, flush: Boolean) {
+    override fun enqueue(id: Int, text: String, flush: Boolean, delivery: Delivery) {
         if (released) return
         ensureLoaded()
         if (flush) interrupt()
         val gen = generation
         synthThread.execute {
             if (gen != generation) return@execute
-            val engine = tts
             val audio = try {
                 // Above 1.2x the model is asked for its normal tempo and the player speeds it up with the pitch kept.
-                engine?.synthesize(text, voice, modelSpeed(rate), style)
+                said(text, delivery, modelSpeed(rate))
             } catch (e: Throwable) {
                 null
             }
@@ -87,20 +87,44 @@ class BgmttsEngine(context: Context) : SpeechEngine {
             if (audio == null) {
                 main.post { if (gen == generation) listener?.onError(id) }
             } else {
-                playThread.execute { play(gen, id, audio) }
+                playThread.execute { play(gen, id, silence(delivery.before), audio) }
             }
         }
     }
 
-    private fun play(gen: Int, id: Int, audio: FloatArray) {
+    private fun silence(milliseconds: Int) = FloatArray(Bgmtts.SAMPLE_RATE / 1000 * milliseconds.coerceIn(0, 5000))
+
+    /** The sound of [text] and the silence after it; text with nothing to say is only a pause. Null when the voice is not there. */
+    private fun said(text: String, delivery: Delivery, speed: Float): FloatArray? {
+        val engine = tts ?: return null
+        val after = silence(delivery.after)
+        if (text.none { it.isLetterOrDigit() }) return after
+        val manner = Bgmtts.Style(
+            intonation = style.intonation * delivery.intonation,
+            pitch = style.pitch + delivery.pitch,
+            energy = style.energy * delivery.energy,
+            pauses = style.pauses,
+        )
+        val voiceSound = engine.synthesize(text, voice, (speed * delivery.rate).coerceIn(0.5f, MODEL_MAX_SPEED), manner)
+        return if (after.isEmpty()) voiceSound else voiceSound + after
+    }
+
+    private fun play(gen: Int, id: Int, before: FloatArray, audio: FloatArray) {
         if (gen != generation) return
         try {
             val out = track ?: createTrack().also { track = it }
             out.playbackParams = PlaybackParams().setPitch(1f).setSpeed(playerSpeed(rate))
             out.setVolume(volume)
             out.play()
-            main.post { if (gen == generation) listener?.onStart(id) }
+            // The pause before a sentence belongs to it, but the reader's eye moves on only when the voice does.
             var at = 0
+            while (at < before.size && gen == generation) {
+                val written = out.write(before, at, minOf(CHUNK, before.size - at), AudioTrack.WRITE_BLOCKING)
+                if (written <= 0) break
+                at += written
+            }
+            main.post { if (gen == generation) listener?.onStart(id) }
+            at = 0
             while (at < audio.size && gen == generation) {
                 val written = out.write(audio, at, minOf(CHUNK, audio.size - at), AudioTrack.WRITE_BLOCKING)
                 if (written <= 0) break
@@ -184,11 +208,11 @@ class BgmttsEngine(context: Context) : SpeechEngine {
      * The sound of [text] with the current voice and style, for saving to a file; null if it cannot be made.
      * Waits for its turn after whatever is being prepared for reading aloud.
      */
-    fun render(text: String): FloatArray? {
+    fun render(text: String, delivery: Delivery = Delivery.PLAIN): FloatArray? {
         if (released) return null
         ensureLoaded()
         return try {
-            synthThread.submit<FloatArray?> { tts?.synthesize(text, voice, rate.coerceAtMost(MODEL_MAX_SPEED), style) }.get()
+            synthThread.submit<FloatArray?> { said(text, delivery, rate.coerceAtMost(MODEL_MAX_SPEED))?.let { silence(delivery.before) + it } }.get()
         } catch (e: Exception) {
             null
         }

@@ -249,6 +249,7 @@ private fun RecognizingBanner(state: ReaderState) {
 private fun BookText(reader: ReaderController, state: ReaderState, onWord: (String) -> Unit, onFigure: (java.io.File) -> Unit) {
     val fontSize by reader.fontSize.collectAsStateWithLifecycle()
     val paragraphs = remember(state.sentences) { Paragraphs.group(state.sentences) }
+    val plan = remember(state.sentences) { reader.planOf(state.sentences) }
     val currentParagraph = Paragraphs.indexOf(paragraphs, state.current)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentParagraph)
     // Layouts of the paragraphs on screen, to find where inside a paragraph a sentence is.
@@ -290,6 +291,7 @@ private fun BookText(reader: ReaderController, state: ReaderState, onWord: (Stri
                 sentences = state.sentences,
                 current = if (index == currentParagraph) state.current else -1,
                 fontSize = fontSize,
+                level = plan.level(paragraph.first),
                 onLayout = { layouts[index] = it },
                 onTap = reader::seekTo,
                 onWord = onWord,
@@ -304,6 +306,7 @@ private fun ParagraphText(
     sentences: List<Sentence>,
     current: Int,
     fontSize: Int,
+    level: Int,
     onLayout: (TextLayoutResult) -> Unit,
     onTap: (Int) -> Unit,
     onWord: (String) -> Unit,
@@ -321,7 +324,10 @@ private fun ParagraphText(
         }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val style = if (paragraph.heading) {
+    val style = if (paragraph.heading && level >= 2) {
+        // A title under the title of the chapter: smaller, and at the left like the text it stands over.
+        TextStyle(fontSize = (fontSize * (if (level == 2) 1.1f else 1f)).sp, lineHeight = (fontSize * 1.6f).sp, fontWeight = FontWeight.Bold)
+    } else if (paragraph.heading) {
         TextStyle(fontSize = (fontSize * 1.2f).sp, lineHeight = (fontSize * 1.7f).sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
     } else {
         TextStyle(
@@ -340,7 +346,7 @@ private fun ParagraphText(
         },
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = if (paragraph.heading) 14.dp else 3.dp)
+            .padding(vertical = if (paragraph.heading) (if (level >= 2) 8.dp else 14.dp) else 3.dp)
             .pointerInput(paragraph) {
                 detectTapGestures(
                     onLongPress = { position ->

@@ -75,6 +75,7 @@ fun SettingsSheet(reader: ReaderController, playing: Boolean, onDismiss: () -> U
     val theme by reader.theme.collectAsStateWithLifecycle()
     val replacements by reader.replacements.collectAsStateWithLifecycle()
     val musicTerms by reader.musicTerms.collectAsStateWithLifecycle()
+    val smartReading by reader.smartReading.collectAsStateWithLifecycle()
     var replacementDialog by remember { mutableStateOf<String?>(null) }
     var tips by remember { mutableStateOf(false) }
     replacementDialog?.let { ReplacementDialog(reader, it, onDismiss = { replacementDialog = null }) }
@@ -197,6 +198,24 @@ fun SettingsSheet(reader: ReaderController, playing: Boolean, onDismiss: () -> U
                     FilterChip(selected = id == theme, onClick = { reader.setTheme(id) }, label = { Text(label) })
                 }
             }
+
+            HorizontalDivider(Modifier.padding(vertical = 14.dp))
+            Text("Четене по смисъл", style = MaterialTheme.typography.titleMedium)
+            Row(
+                Modifier.fillMaxWidth().toggleable(value = smartReading, role = Role.Switch) { reader.setSmartReading(it) }.padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Чети според това какво е текстът", modifier = Modifier.weight(1f))
+                Switch(checked = smartReading, onCheckedChange = null)
+            }
+            Text(
+                "Заглавията и подзаглавията се четат по-бавно и с пауза преди и след тях, между абзаците има кратка пауза, " +
+                    "репликите в диалог са по-живи, а бележките, надписите под фигури и текстът в скоби – по-тихо и по-ниско. " +
+                    "Знаците за бележка под линия (¹, [12], *) и водещите точки в съдържанието не се изговарят.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
 
             HorizontalDivider(Modifier.padding(vertical = 14.dp))
             Text("Музика и звук", style = MaterialTheme.typography.titleMedium)

@@ -1,5 +1,6 @@
 package bg.pdftospeech.tts
 
+import bg.pdftospeech.text.Delivery
 import kotlinx.coroutines.flow.StateFlow
 
 enum class EngineStatus { INITIALIZING, READY, NO_BULGARIAN_VOICE, FAILED }
@@ -32,8 +33,8 @@ interface SpeechEngine {
     val voices: StateFlow<List<VoiceOption>>
     var listener: SpeechListener?
 
-    /** Queues [text]; with [flush] everything already queued or speaking is dropped first. */
-    fun enqueue(id: Int, text: String, flush: Boolean)
+    /** Queues [text], said in the way [delivery] asks; with [flush] everything already queued or speaking is dropped first. */
+    fun enqueue(id: Int, text: String, flush: Boolean, delivery: Delivery = Delivery.PLAIN)
     fun stop()
     fun setRate(rate: Float)
     fun setVoice(id: String)

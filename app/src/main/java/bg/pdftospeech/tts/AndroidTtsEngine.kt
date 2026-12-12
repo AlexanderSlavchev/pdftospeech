@@ -1,5 +1,6 @@
 package bg.pdftospeech.tts
 
+import bg.pdftospeech.text.Delivery
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -85,12 +86,26 @@ class AndroidTtsEngine(context: Context, private val preferredVoice: String?) : 
         }
     }
 
-    override fun enqueue(id: Int, text: String, flush: Boolean) {
+    override fun enqueue(id: Int, text: String, flush: Boolean, delivery: Delivery) {
         if (_status.value != EngineStatus.READY) return
         if (flush) generation++
-        val mode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        var mode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
         val params = if (volume < 1f) Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume) } else null
-        val result = tts.speak(text, mode, params, "$generation:$id")
+        val result = if (text.none { it.isLetterOrDigit() }) {
+            // Nothing to say: only the pause, under the sentence's own name so that reading moves on after it.
+            tts.playSilentUtterance(maxOf(200, delivery.before + delivery.after).toLong(), mode, "$generation:$id")
+        } else {
+            if (delivery.before > 0) {
+                tts.playSilentUtterance(delivery.before.toLong(), mode, "$generation:before")
+                mode = TextToSpeech.QUEUE_ADD
+            }
+            // The system engine takes tempo and pitch as they are at the moment a sentence is handed to it.
+            tts.setSpeechRate(rate * delivery.rate)
+            tts.setPitch(pitch * Math.pow(2.0, delivery.pitch / 12.0).toFloat())
+            val spoken = tts.speak(text, mode, params, "$generation:$id")
+            if (delivery.after > 0) tts.playSilentUtterance(delivery.after.toLong(), TextToSpeech.QUEUE_ADD, "$generation:after")
+            spoken
+        }
         if (result != TextToSpeech.SUCCESS) {
             val failedGeneration = generation
             main.post { if (failedGeneration == generation) listener?.onError(id) }

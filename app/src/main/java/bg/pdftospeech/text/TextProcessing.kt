@@ -11,6 +11,11 @@ data class Sentence(
     val heading: Boolean = false,
     /** Names of the pictures (illustrations, diagrams, tables) that stand in the book just before this sentence. */
     val figures: List<String> = emptyList(),
+    /**
+     * For a [heading] whose rank the book itself gives (by its markup or the size of its letters):
+     * 1 for the title of a chapter, 2 and 3 for the titles under it. 0 when the book does not say.
+     */
+    val level: Int = 0,
 )
 
 /**
@@ -35,8 +40,14 @@ object TextCleaner {
     /** Stands at the start of a line of page text that is not text but the name of a picture found at that place. */
     const val FIGURE_MARK = '\uFFFC'
 
-    /** [figure] is the name of a picture standing here; such a line has no text. */
-    class Line(val text: String, val paragraph: Boolean, val figure: String? = null)
+    /**
+     * Put by the PDF reader in front of a line set as a title (larger or bolder letters than the running text),
+     * followed by a digit: the rank of the title, 1 for the largest.
+     */
+    const val HEADING_MARK = '\uE000'
+
+    /** [figure] is the name of a picture standing here; such a line has no text. [level] above 0: a title of that rank. */
+    class Line(val text: String, val paragraph: Boolean, val figure: String? = null, val level: Int = 0)
 
     /** The lines of one page that are worth reading: no blank lines and no page numbers. */
     fun lines(raw: String): List<Line> {
@@ -44,13 +55,20 @@ object TextCleaner {
         var paragraph = false
         for (rawLine in raw.replace(PARAGRAPH_MARK.toString(), "\n" + PARAGRAPH_MARK).lineSequence()) {
             if (PARAGRAPH_MARK in rawLine) paragraph = true
-            val line = normalizeSpaces(rawLine.replace(PARAGRAPH_MARK.toString(), ""))
+            var line = normalizeSpaces(rawLine.replace(PARAGRAPH_MARK.toString(), ""))
+            var level = 0
+            val mark = line.indexOf(HEADING_MARK)
+            if (mark >= 0) {
+                level = line.getOrNull(mark + 1)?.digitToIntOrNull() ?: 0
+                line = normalizeSpaces(line.replace(Regex("$HEADING_MARK\\d?"), ""))
+            }
             if (line.startsWith(FIGURE_MARK)) {
                 result.add(Line("", false, figure = line.substring(1).trim()))
                 continue
             }
+            line = withoutLeaders(line)
             if (line.isEmpty() || pageNumberLine.matches(line)) continue
-            result.add(Line(line, paragraph))
+            result.add(Line(line, paragraph, level = level))
             paragraph = false
         }
         return result
@@ -108,7 +126,12 @@ object TextCleaner {
     }
 
     /** One line of clean text: no tabs, no runs of spaces, nothing at the ends. */
-    fun normalize(s: String): String = normalizeSpaces(s)
+    fun normalize(s: String): String = withoutLeaders(normalizeSpaces(s))
+
+    private val leaders = Regex("""\s*(?:\.\s?){4,}\s*\d{0,4}\s*$""")
+
+    /** A line of a table of contents without the row of dots that leads to its page number, and without the number. */
+    fun withoutLeaders(line: String): String = if ("...." in line || ". . . ." in line) leaders.replace(line, "") else line
 
     private fun normalizeSpaces(s: String): String =
         s.replace(' ', ' ').replace('\t', ' ').replace(Regex(" {2,}"), " ").trim()
@@ -222,6 +245,16 @@ object Headings {
         "двадесет", "двайсет", "тридесет", "трийсет", "сто",
     )
     private val roman = Regex("^[IVXLC]{1,7}$")
+    private val section = Regex("""^\d{1,2}(?:\.\d{1,2}){1,3}\.?\s+\p{Lu}""")
+
+    /** True for the titles that open a chapter or a part of the book: "Глава 5", "Част втора", "Епилог". */
+    fun isChapter(line: String): Boolean {
+        val words = line.split(' ').map { word -> word.trim { !it.isLetterOrDigit() } }.filter { it.isNotEmpty() }
+        if (words.isEmpty() || line.length > MAX_LENGTH) return false
+        val first = words[0].lowercase()
+        if (first in numbered && words.size >= 2 && isNumber(words[1])) return true
+        return words.size == 1 && (first in standalone || roman.matches(words[0]))
+    }
 
     fun isHeading(line: String): Boolean {
         if (line.length > MAX_LENGTH) return false
@@ -234,6 +267,8 @@ object Headings {
         val first = words[0].lowercase()
         if (first in numbered && words.size in 2..9 && isNumber(words[1])) return true
         if (words.size == 1 && (first in standalone || roman.matches(words[0]))) return true
+        // The title of a numbered section: "1.2 Звукова вълна".
+        if (section.containsMatchIn(line) && last !in ".!?…") return true
         // A line all in capitals that does not end like a sentence: "ЗАВРЪЩАНЕТО НА ЦАРЯ".
         val letters = line.filter { it.isLetter() }
         return letters.length >= 4 && letters.all { it.isUpperCase() } && last !in ".!?…"
@@ -258,6 +293,7 @@ object BookTextBuilder {
         // pageStarts[i] = offset in `full` where text of page i+1 begins
         val pageStarts = IntArray(pages.size)
         val headings = ArrayList<IntRange>()
+        val levels = ArrayList<Int>()
         // Pictures with the place in `full` where the text after them begins.
         val figures = ArrayList<Pair<Int, String>>()
         var afterHeading = false
@@ -268,7 +304,14 @@ object BookTextBuilder {
                     figures.add(full.length to line.figure)
                     continue
                 }
-                val heading = Headings.isHeading(line.text)
+                val heading = line.level > 0 || Headings.isHeading(line.text)
+                // A title set in large letters often runs over two lines: they are one title.
+                if (line.level > 0 && afterHeading && levels.isNotEmpty() && levels.last() == line.level && headings.last().last == full.length - 1) {
+                    val start = headings.last().first
+                    TextCleaner.appendFragment(full, line.text)
+                    headings[headings.size - 1] = start until full.length
+                    continue
+                }
                 val newParagraph = heading || afterHeading ||
                     (line.paragraph && full.isNotEmpty() && full.last() in SENTENCE_END && startsSentence(line.text))
                 if (full.isNotEmpty() && newParagraph) {
@@ -279,7 +322,10 @@ object BookTextBuilder {
                 // The line is exactly the tail that was just appended.
                 val start = full.length - line.text.length
                 if (pageStarts[index] < 0) pageStarts[index] = start
-                if (heading) headings.add(start until full.length)
+                if (heading) {
+                    headings.add(start until full.length)
+                    levels.add(line.level)
+                }
                 afterHeading = heading
             }
             if (pageStarts[index] < 0) pageStarts[index] = full.length // a page without text
@@ -301,6 +347,7 @@ object BookTextBuilder {
                     paragraph = result.isEmpty() || here.isNotEmpty() || text.indexOf('\n', previousEnd) in previousEnd until offset,
                     heading = nextHeading < headings.size && offset in headings[nextHeading],
                     figures = here,
+                    level = if (nextHeading < headings.size && offset in headings[nextHeading]) levels[nextHeading] else 0,
                 )
             )
             previousEnd = offset + sentence.length
@@ -322,6 +369,11 @@ object BookTextBuilder {
         val result = ArrayList<Sentence>()
         var chars = 0
         val pending = ArrayList<String>()
+        // Books number their titles as they like (chapters under h1 in one, under h3 in another): what counts is the order.
+        val marked = blocks.filter { it.heading && it.level > 0 }.map { it.level }
+        val ranks = marked.distinct().sorted()
+        // A rank used once at the very top is the title of the book; the chapters under it are still chapters.
+        val bookTitle = if (ranks.size > 1 && marked.count { it == ranks[0] } == 1) 1 else 0
         for (block in blocks) {
             if (block.image != null) {
                 pending.add(block.image)
@@ -331,7 +383,8 @@ object BookTextBuilder {
             if (text.none { it.isLetterOrDigit() }) continue
             val heading = block.heading || Headings.isHeading(text)
             SentenceSplitter.split(text).forEachIndexed { index, sentence ->
-                result.add(Sentence(sentence, 1 + chars / PAGE_CHARS, paragraph = index == 0, heading = heading, figures = pending.toList()))
+                val level = if (block.heading && block.level > 0) (ranks.indexOf(block.level) + 1 - bookTitle).coerceIn(1, 3) else 0
+                result.add(Sentence(sentence, 1 + chars / PAGE_CHARS, paragraph = index == 0, heading = heading, figures = pending.toList(), level = level))
                 pending.clear()
                 chars += sentence.length + 1
             }

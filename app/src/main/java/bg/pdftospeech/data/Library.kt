@@ -146,7 +146,7 @@ class Library(context: Context) {
                 } else {
                     val flags = parts[1].substringBefore(';')
                     val figures = parts[1].substringAfter(';', "").split(',').filter { it.isNotEmpty() }
-                    Sentence(parts[2], parts[0].toIntOrNull() ?: 1, paragraph = 'p' in flags, heading = 'h' in flags, figures = figures)
+                    Sentence(parts[2], parts[0].toIntOrNull() ?: 1, paragraph = 'p' in flags, heading = 'h' in flags, figures = figures, level = flags.firstOrNull { it.isDigit() }?.digitToInt() ?: 0)
                 }
             }.toList()
         }
@@ -211,6 +211,11 @@ class Library(context: Context) {
         get() = prefs.getBoolean(KEY_INTRO, false)
         set(value) = prefs.edit().putBoolean(KEY_INTRO, value).apply()
 
+    /** Read titles, speech, lists, notes and captions each in its own way, with the pauses a person would make. */
+    var smartReading: Boolean
+        get() = prefs.getBoolean("smart_reading", true)
+        set(value) = prefs.edit().putBoolean("smart_reading", value).apply()
+
     /** Read note and chord names (C#, Am7) and ratios (4:1) the way musicians say them. */
     var musicTerms: Boolean
         get() = prefs.getBoolean("music_terms", true)
@@ -228,6 +233,7 @@ class Library(context: Context) {
                 w.write('\t'.code)
                 if (s.paragraph) w.write('p'.code)
                 if (s.heading) w.write('h'.code)
+                if (s.level in 1..9) w.write('0'.code + s.level)
                 if (s.figures.isNotEmpty()) w.write(";" + s.figures.joinToString(","))
                 w.write('\t'.code)
                 w.write(s.text.replace('\n', ' ').replace('\t', ' '))
