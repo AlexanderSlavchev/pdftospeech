@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -23,9 +24,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -33,15 +38,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import bg.pdftospeech.ReaderViewModel
+import bg.pdftospeech.ReaderController
 import bg.pdftospeech.data.Book
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(viewModel: ReaderViewModel) {
-    val books by viewModel.books.collectAsStateWithLifecycle()
+fun LibraryScreen(reader: ReaderController) {
+    val books by reader.books.collectAsStateWithLifecycle()
+    var toRemove by remember { mutableStateOf<Book?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) viewModel.openBook(uri)
+        if (uri != null) reader.openBook(uri)
     }
     Scaffold(
         topBar = { TopAppBar(title = { Text("Моите книги") }) },
@@ -64,10 +70,26 @@ fun LibraryScreen(viewModel: ReaderViewModel) {
         } else {
             LazyColumn(Modifier.fillMaxSize().padding(padding)) {
                 items(books, key = { it.uri }) { book ->
-                    BookRow(book, onOpen = { viewModel.openBook(book.uri.toUri()) }, onRemove = { viewModel.removeBook(book) })
+                    BookRow(book, onOpen = { reader.openBook(book.uri.toUri()) }, onRemove = { toRemove = book })
                     HorizontalDivider()
                 }
             }
+        }
+        toRemove?.let { book ->
+            AlertDialog(
+                onDismissRequest = { toRemove = null },
+                title = { Text("Премахване от списъка") },
+                text = {
+                    Text("„${book.title}“ ще изчезне от списъка заедно с мястото, до което сте стигнали. Самият PDF файл остава на телефона.")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        reader.removeBook(book)
+                        toRemove = null
+                    }) { Text("Премахни") }
+                },
+                dismissButton = { TextButton(onClick = { toRemove = null }) { Text("Отказ") } },
+            )
         }
     }
 }

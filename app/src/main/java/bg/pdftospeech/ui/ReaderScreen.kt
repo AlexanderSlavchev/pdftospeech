@@ -1,8 +1,13 @@
 package bg.pdftospeech.ui
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.speech.tts.TextToSpeech
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,18 +67,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bg.pdftospeech.ReaderState
-import bg.pdftospeech.ReaderViewModel
+import bg.pdftospeech.ReaderController
 import bg.pdftospeech.tts.EngineStatus
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReaderScreen(viewModel: ReaderViewModel, state: ReaderState) {
-    val engineStatus by viewModel.engineStatus.collectAsStateWithLifecycle()
-    val voices by viewModel.voices.collectAsStateWithLifecycle()
-    val selectedVoice by viewModel.voice.collectAsStateWithLifecycle()
+fun ReaderScreen(reader: ReaderController, state: ReaderState) {
+    val engineStatus by reader.engineStatus.collectAsStateWithLifecycle()
+    val voices by reader.voices.collectAsStateWithLifecycle()
+    val selectedVoice by reader.voice.collectAsStateWithLifecycle()
     var menuOpen by remember { mutableStateOf(false) }
     val hasText = state.sentences.isNotEmpty()
 
@@ -81,7 +88,7 @@ fun ReaderScreen(viewModel: ReaderViewModel, state: ReaderState) {
             TopAppBar(
                 title = { Text(state.book?.title.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
-                    IconButton(onClick = viewModel::closeBook) {
+                    IconButton(onClick = reader::closeBook) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад към книгите")
                     }
                 },
@@ -93,7 +100,7 @@ fun ReaderScreen(viewModel: ReaderViewModel, state: ReaderState) {
                                 text = { Text(if (voice.id == selectedVoice) "✓ ${voice.label}" else voice.label) },
                                 onClick = {
                                     menuOpen = false
-                                    viewModel.setVoice(voice.id)
+                                    reader.setVoice(voice.id)
                                 },
                             )
                         }
@@ -101,7 +108,7 @@ fun ReaderScreen(viewModel: ReaderViewModel, state: ReaderState) {
                 },
             )
         },
-        bottomBar = { if (hasText) PlayerBar(viewModel, state, engineStatus) },
+        bottomBar = { if (hasText) PlayerBar(reader, state, engineStatus) },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
@@ -113,12 +120,12 @@ fun ReaderScreen(viewModel: ReaderViewModel, state: ReaderState) {
                 )
                 else -> Column {
                     if (engineStatus == EngineStatus.NO_BULGARIAN_VOICE || engineStatus == EngineStatus.FAILED) {
-                        VoiceMissingCard(engineStatus, systemVoice = selectedVoice.startsWith(ReaderViewModel.SYSTEM))
+                        VoiceMissingCard(engineStatus, systemVoice = selectedVoice.startsWith(ReaderController.SYSTEM))
                     }
                     state.error?.let {
                         Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
                     }
-                    SentenceList(viewModel, state)
+                    SentenceList(reader, state)
                 }
             }
         }
@@ -126,10 +133,17 @@ fun ReaderScreen(viewModel: ReaderViewModel, state: ReaderState) {
 }
 
 @Composable
-private fun SentenceList(viewModel: ReaderViewModel, state: ReaderState) {
+private fun SentenceList(reader: ReaderController, state: ReaderState) {
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = maxOf(0, state.current - 1))
     LaunchedEffect(state.current, state.playing) {
-        if (state.playing) listState.animateScrollToItem(maxOf(0, state.current - 1))
+        // While reading the list follows the voice; when paused it moves only if the place was changed
+        // to somewhere off screen (with the position slider), so a tap on a sentence does not jump.
+        val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == state.current }
+        if (state.playing) {
+            listState.animateScrollToItem(maxOf(0, state.current - 1))
+        } else if (!visible) {
+            listState.scrollToItem(maxOf(0, state.current - 1))
+        }
     }
     LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
         itemsIndexed(state.sentences) { index, sentence ->
@@ -143,7 +157,7 @@ private fun SentenceList(viewModel: ReaderViewModel, state: ReaderState) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
-                    .clickable { viewModel.seekTo(index) }
+                    .clickable { reader.seekTo(index) }
                     .padding(horizontal = 8.dp, vertical = 5.dp),
             )
         }
@@ -151,16 +165,33 @@ private fun SentenceList(viewModel: ReaderViewModel, state: ReaderState) {
 }
 
 @Composable
-private fun PlayerBar(viewModel: ReaderViewModel, state: ReaderState, engineStatus: EngineStatus) {
-    val rate by viewModel.rate.collectAsStateWithLifecycle()
+private fun PlayerBar(reader: ReaderController, state: ReaderState, engineStatus: EngineStatus) {
+    val rate by reader.rate.collectAsStateWithLifecycle()
     val last = state.sentences.size - 1
-    val progress = if (last > 0) state.current.toFloat() / last else 0f
-    val page = state.sentences.getOrNull(state.current)?.page ?: 1
+    // Non-null while the position slider is being dragged.
+    var dragged by remember { mutableStateOf<Float?>(null) }
+    val shown = (dragged?.toInt() ?: state.current).coerceIn(0, maxOf(0, last))
+    val progress = if (last > 0) shown.toFloat() / last else 0f
+    val page = state.sentences.getOrNull(shown)?.page ?: 1
+    val askForNotifications = rememberNotificationRequest()
     Surface(tonalElevation = 3.dp) {
         Column(Modifier.navigationBarsPadding()) {
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            Slider(
+                value = shown.toFloat(),
+                onValueChange = { dragged = it },
+                onValueChangeFinished = {
+                    dragged?.let { reader.seekTo(it.toInt()) }
+                    dragged = null
+                },
+                valueRange = 0f..maxOf(1, last).toFloat(),
+                enabled = last > 0,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .semantics { contentDescription = "Място в книгата" },
+            )
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
@@ -169,42 +200,91 @@ private fun PlayerBar(viewModel: ReaderViewModel, state: ReaderState, engineStat
                 )
                 Text("${(progress * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
             }
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { viewModel.step(-1) }, enabled = state.current > 0) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Предишно изречение", modifier = Modifier.size(32.dp))
-                }
-                Spacer(Modifier.width(16.dp))
-                FilledIconButton(
-                    onClick = viewModel::togglePlay,
-                    enabled = engineStatus == EngineStatus.READY,
-                    modifier = Modifier.size(60.dp),
-                ) {
-                    if (state.playing) {
-                        PauseIcon("Пауза")
-                    } else {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = "Слушай", modifier = Modifier.size(34.dp))
+            Box(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { reader.step(-1) }, enabled = state.current > 0) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Предишно изречение", modifier = Modifier.size(32.dp))
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    FilledIconButton(
+                        onClick = {
+                            if (!state.playing) askForNotifications()
+                            reader.togglePlay()
+                        },
+                        enabled = engineStatus == EngineStatus.READY,
+                        modifier = Modifier.size(60.dp),
+                    ) {
+                        when {
+                            state.playing && state.buffering -> CircularProgressIndicator(
+                                color = LocalContentColor.current,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(28.dp).semantics { contentDescription = "Гласът се подготвя. Натиснете за пауза" },
+                            )
+                            state.playing -> PauseIcon("Пауза")
+                            else -> Icon(Icons.Filled.PlayArrow, contentDescription = "Слушай", modifier = Modifier.size(34.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    IconButton(onClick = { reader.step(1) }, enabled = state.current < last) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Следващо изречение", modifier = Modifier.size(32.dp))
                     }
                 }
-                Spacer(Modifier.width(16.dp))
-                IconButton(onClick = { viewModel.step(1) }, enabled = state.current < last) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Следващо изречение", modifier = Modifier.size(32.dp))
-                }
-            }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Скорост", style = MaterialTheme.typography.bodySmall)
-                Slider(
-                    value = rate,
-                    onValueChange = { viewModel.setRate((it * 20).toInt() / 20f) },
-                    onValueChangeFinished = viewModel::restartCurrentIfPlaying,
-                    valueRange = 0.5f..2.5f,
-                    modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                SpeedButton(
+                    rate = rate,
+                    onPick = {
+                        reader.setRate(it)
+                        reader.restartCurrentIfPlaying()
+                    },
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
                 )
-                Text(String.format(Locale.ROOT, "%.2f×", rate), style = MaterialTheme.typography.bodySmall)
             }
+        }
+    }
+}
+
+private val SPEEDS = listOf(0.8f, 1f, 1.25f, 1.5f, 2f)
+
+/** 1.0 → "1×", 1.25 → "1.25×". */
+private fun speedLabel(rate: Float): String =
+    String.format(Locale.ROOT, "%.2f", rate).trimEnd('0').trimEnd('.') + "×"
+
+@Composable
+private fun SpeedButton(rate: Float, onPick: (Float) -> Unit, modifier: Modifier = Modifier) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        TextButton(
+            onClick = { open = true },
+            modifier = Modifier.semantics { contentDescription = "Скорост на четене: ${speedLabel(rate)}" },
+        ) { Text(speedLabel(rate), style = MaterialTheme.typography.titleMedium) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            SPEEDS.forEach { speed ->
+                DropdownMenuItem(
+                    text = { Text(if (speed == rate) "✓ ${speedLabel(speed)}" else speedLabel(speed)) },
+                    onClick = {
+                        open = false
+                        onPick(speed)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Asks once for permission to show notifications (Android 13+), which carry the pause / next buttons
+ * while the screen is off. Reading works without it.
+ */
+@Composable
+private fun rememberNotificationRequest(): () -> Unit {
+    val context = LocalContext.current
+    var asked by rememberSaveable { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    return {
+        if (Build.VERSION.SDK_INT >= 33 && !asked &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            asked = true
+            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 }

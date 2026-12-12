@@ -4,8 +4,13 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.os.PowerManager
 import bg.pdftospeech.data.Book
 import bg.pdftospeech.data.Library
 import bg.pdftospeech.pdf.PdfTextExtractor
@@ -19,6 +24,8 @@ import bg.pdftospeech.tts.VoiceOption
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -33,12 +40,19 @@ data class ReaderState(
     val sentences: List<Sentence> = emptyList(),
     val current: Int = 0,
     val playing: Boolean = false,
+    /** Play was pressed and the first sound has not come out yet. */
+    val buffering: Boolean = false,
     /** The PDF has no text layer (scanned pages). */
     val noText: Boolean = false,
     val error: String? = null,
 )
 
-class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener {
+/**
+ * The open book and its playback. Lives as long as the app process, so reading goes on while the
+ * screen is off or another app is in front; [PlaybackService] shows its controls in a notification.
+ */
+class ReaderController(private val app: Application) : SpeechListener {
+    private val scope = MainScope()
     private val library = Library(app)
     private val extractor = PdfTextExtractor(app)
 
@@ -69,6 +83,21 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
     /** Index of the last sentence handed to the engine. */
     private var queuedUpTo = -1
 
+    private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val focusRequest: AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        )
+        .setOnAudioFocusChangeListener { change -> onAudioFocusChange(change) }
+        .build()
+
+    /** Playback was stopped by a short interruption and should go on when it ends. */
+    private var resumeOnFocusGain = false
+
+    /** Keeps the processor awake while reading with the screen off; sentences are synthesized as we go. */
+    private val wakeLock: PowerManager.WakeLock =
+        (app.getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chetec:reading")
+
     private val usesNeural: Boolean get() = _voice.value.startsWith(NEURAL)
     private val engine: SpeechEngine? get() = if (usesNeural) neuralEngine else systemEngine
 
@@ -77,20 +106,20 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
         neuralEngine.setRate(_rate.value)
         neuralEngine.setVoice(_voice.value.removePrefix(NEURAL))
         if (usesNeural) neuralEngine.ensureLoaded()
-        viewModelScope.launch { neuralEngine.status.collect { refreshEngineState() } }
+        scope.launch { neuralEngine.status.collect { refreshEngineState() } }
         startSystemEngine()
     }
 
     private fun startSystemEngine() {
         systemJobs.forEach { it.cancel() }
         systemEngine?.release()
-        val created = AndroidTtsEngine(getApplication(), _voice.value.takeIf { it.startsWith(SYSTEM) }?.removePrefix(SYSTEM))
+        val created = AndroidTtsEngine(app, _voice.value.takeIf { it.startsWith(SYSTEM) }?.removePrefix(SYSTEM))
         created.listener = this
         created.setRate(_rate.value)
         systemEngine = created
         systemJobs = listOf(
-            viewModelScope.launch { created.status.collect { refreshEngineState() } },
-            viewModelScope.launch { created.voices.collect { refreshEngineState() } },
+            scope.launch { created.status.collect { refreshEngineState() } },
+            scope.launch { created.voices.collect { refreshEngineState() } },
         )
     }
 
@@ -109,7 +138,7 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
     fun openBook(uri: Uri) {
         pause()
         loadJob?.cancel()
-        val app = getApplication<Application>()
+        val app = app
         try {
             app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (e: SecurityException) {
@@ -119,7 +148,7 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
         val known = library.find(key)
         val book = (known ?: Book(uri = key, title = displayName(uri))).copy(lastOpened = System.currentTimeMillis())
         _state.value = ReaderState(book = book, loading = true)
-        loadJob = viewModelScope.launch {
+        loadJob = scope.launch {
             try {
                 val cached = withContext(Dispatchers.IO) { library.loadText(key) }
                 val sentences = cached ?: extractor.extract(uri) { page, total ->
@@ -159,7 +188,7 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
     fun removeBook(book: Book) {
         library.remove(book.uri)
         try {
-            getApplication<Application>().contentResolver
+            app.contentResolver
                 .releasePersistableUriPermission(Uri.parse(book.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (e: SecurityException) {
             // No persisted grant to release.
@@ -175,15 +204,80 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
         val s = _state.value
         val engine = engine ?: return
         if (s.sentences.isEmpty() || _engineStatus.value != EngineStatus.READY) return
-        _state.update { it.copy(playing = true, error = null) }
+        resumeOnFocusGain = false
+        audioManager.requestAudioFocus(focusRequest)
+        if (!wakeLock.isHeld) wakeLock.acquire(MAX_SESSION_MS)
+        _state.update { it.copy(playing = true, buffering = true, error = null) }
+        PlaybackService.start(app)
+        claimMediaButtons()
         engine.enqueue(s.current, s.sentences[s.current].text, flush = true)
         queuedUpTo = s.current
         queueAhead(s.current)
     }
 
+    /**
+     * Android sends the buttons of headphones to the app that last played sound. The phone's own speech
+     * engine plays in another process, and the built-in voice needs a moment before its first sound, so a
+     * tenth of a second of silence is played from here to make this app the one that gets them.
+     */
+    private fun claimMediaButtons() {
+        try {
+            val rate = 8000
+            val silence = ShortArray(rate / 10)
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(rate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(silence.size * 2)
+                .build()
+            track.write(silence, 0, silence.size)
+            track.play()
+            scope.launch {
+                delay(500)
+                track.release()
+            }
+        } catch (e: Exception) {
+            // Only the headphone buttons depend on this; reading does not.
+        }
+    }
+
     fun pause() {
+        resumeOnFocusGain = false
+        halt()
+        audioManager.abandonAudioFocusRequest(focusRequest)
+    }
+
+    /** Stops speaking but keeps the audio focus request, so a short interruption can end by itself. */
+    private fun halt(error: String? = null) {
         engine?.stop()
-        if (_state.value.playing) _state.update { it.copy(playing = false) }
+        if (wakeLock.isHeld) wakeLock.release()
+        val s = _state.value
+        if (s.playing || s.buffering || error != null) {
+            _state.update { it.copy(playing = false, buffering = false, error = error ?: it.error) }
+        }
+    }
+
+    private fun onAudioFocusChange(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> pause()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (_state.value.playing) { // a call, a voice message
+                halt()
+                resumeOnFocusGain = true
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> if (resumeOnFocusGain) play()
+            // Ducking is ignored: the phone's own speech engine asks for it while it speaks for us.
+        }
     }
 
     fun seekTo(index: Int) {
@@ -204,7 +298,7 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
         systemEngine?.setRate(rate)
     }
 
-    /** Applies a new rate to the sentence being spoken (the slider calls this when released). */
+    /** Applies a new rate to the sentence being spoken (called after a new speed is chosen). */
     fun restartCurrentIfPlaying() {
         if (_state.value.playing) play()
     }
@@ -235,19 +329,19 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
 
     override fun onStart(id: Int) {
         if (!_state.value.playing) return
-        _state.update { it.copy(current = id) }
+        _state.update { it.copy(current = id, buffering = false) }
         savePosition(id)
         queueAhead(id)
     }
 
     override fun onDone(id: Int) {
         val s = _state.value
-        if (s.playing && id >= s.sentences.size - 1) _state.update { it.copy(playing = false) }
+        if (s.playing && id >= s.sentences.size - 1) pause()
     }
 
     override fun onError(id: Int) {
-        engine?.stop()
-        _state.update { it.copy(playing = false, error = "Гласът не успя да прочете текста. Проверете настройките за синтез на реч.") }
+        halt("Гласът не успя да прочете текста. Опитайте с друг глас от „Глас“ горе вдясно.")
+        audioManager.abandonAudioFocusRequest(focusRequest)
     }
 
     private fun savePosition(index: Int) {
@@ -258,7 +352,7 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
     }
 
     private fun displayName(uri: Uri): String {
-        val resolver = getApplication<Application>().contentResolver
+        val resolver = app.contentResolver
         val name = try {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -269,15 +363,10 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app), SpeechListener 
         return (name ?: uri.lastPathSegment ?: "Книга").removeSuffix(".pdf").removeSuffix(".PDF")
     }
 
-    override fun onCleared() {
-        neuralEngine.release()
-        systemEngine?.release()
-        systemEngine = null
-    }
-
     companion object {
         const val NEURAL = "neural:"
         const val SYSTEM = "system:"
+        private const val MAX_SESSION_MS = 8 * 60 * 60 * 1000L
         private const val DEFAULT_VOICE = NEURAL + BgmttsEngine.WOMAN
     }
 }

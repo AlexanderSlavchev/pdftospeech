@@ -7,7 +7,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -23,7 +22,7 @@ import bg.pdftospeech.ui.LibraryScreen
 import bg.pdftospeech.ui.ReaderScreen
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: ReaderViewModel by viewModels()
+    private val reader: ReaderController get() = (application as ReaderApp).reader
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,13 +37,13 @@ class MainActivity : ComponentActivity() {
                 else -> lightColorScheme()
             }
             MaterialTheme(colorScheme = colors) {
-                val state by viewModel.state.collectAsStateWithLifecycle()
-                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.retryEngineIfNeeded() }
+                val state by reader.state.collectAsStateWithLifecycle()
+                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { reader.retryEngineIfNeeded() }
                 if (state.book == null) {
-                    LibraryScreen(viewModel)
+                    LibraryScreen(reader)
                 } else {
-                    BackHandler { viewModel.closeBook() }
-                    ReaderScreen(viewModel, state)
+                    BackHandler { reader.closeBook() }
+                    ReaderScreen(reader, state)
                 }
             }
         }
@@ -57,6 +56,6 @@ class MainActivity : ComponentActivity() {
 
     private fun openFromIntent(intent: Intent?) {
         val uri = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return
-        viewModel.openBook(uri)
+        reader.openBook(uri)
     }
 }
