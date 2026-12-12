@@ -4,7 +4,14 @@ package bg.pdftospeech.text
  * One unit of speech: a sentence and the PDF page (1-based) it starts on.
  * [paragraph] marks the first sentence of a paragraph, [heading] a chapter title or similar.
  */
-data class Sentence(val text: String, val page: Int, val paragraph: Boolean = false, val heading: Boolean = false)
+data class Sentence(
+    val text: String,
+    val page: Int,
+    val paragraph: Boolean = false,
+    val heading: Boolean = false,
+    /** Names of the pictures (illustrations, diagrams, tables) that stand in the book just before this sentence. */
+    val figures: List<String> = emptyList(),
+)
 
 /**
  * Turns the raw text of PDF pages into continuous prose: drops page numbers,
@@ -25,7 +32,11 @@ object TextCleaner {
     /** Put by the PDF reader in front of a line that starts a paragraph (indented, or after a gap). */
     const val PARAGRAPH_MARK = '\u2029'
 
-    class Line(val text: String, val paragraph: Boolean)
+    /** Stands at the start of a line of page text that is not text but the name of a picture found at that place. */
+    const val FIGURE_MARK = '\uFFFC'
+
+    /** [figure] is the name of a picture standing here; such a line has no text. */
+    class Line(val text: String, val paragraph: Boolean, val figure: String? = null)
 
     /** The lines of one page that are worth reading: no blank lines and no page numbers. */
     fun lines(raw: String): List<Line> {
@@ -34,6 +45,10 @@ object TextCleaner {
         for (rawLine in raw.replace(PARAGRAPH_MARK.toString(), "\n" + PARAGRAPH_MARK).lineSequence()) {
             if (PARAGRAPH_MARK in rawLine) paragraph = true
             val line = normalizeSpaces(rawLine.replace(PARAGRAPH_MARK.toString(), ""))
+            if (line.startsWith(FIGURE_MARK)) {
+                result.add(Line("", false, figure = line.substring(1).trim()))
+                continue
+            }
             if (line.isEmpty() || pageNumberLine.matches(line)) continue
             result.add(Line(line, paragraph))
             paragraph = false
@@ -106,6 +121,9 @@ object SentenceSplitter {
         "проф", "доц", "акад", "инж", "арх", "ген", "полк", "кап", "св",
         "ул", "бул", "пл", "кв", "гр", "стр", "вж", "срв", "напр", "тел", "им",
     )
+
+    /** Abbreviations that go with the number after them ("фиг. 3", "табл. 2", "чл. 5"). */
+    private val beforeNumber = setOf("фиг", "табл", "рис", "сх", "обр", "ур", "гл", "чл", "ал", "бр", "прил", "изд", "т", "с")
     private const val TERMINATORS = ".!?…"
     private const val CLOSERS = "\"'»“”’)]"
     private const val OPENERS = "\"'«„“‘([—–-"
@@ -155,6 +173,7 @@ object SentenceSplitter {
         val word = text.substring(wordStart, terminatorIndex)
         if (word.length == 1) return false
         if (word.lowercase() in abbreviations) return false
+        if (n.isDigit() && word.lowercase() in beforeNumber) return false
         return true
     }
 
@@ -239,10 +258,16 @@ object BookTextBuilder {
         // pageStarts[i] = offset in `full` where text of page i+1 begins
         val pageStarts = IntArray(pages.size)
         val headings = ArrayList<IntRange>()
+        // Pictures with the place in `full` where the text after them begins.
+        val figures = ArrayList<Pair<Int, String>>()
         var afterHeading = false
         pages.forEachIndexed { index, lines ->
             pageStarts[index] = -1
             for (line in lines) {
+                if (line.figure != null) {
+                    figures.add(full.length to line.figure)
+                    continue
+                }
                 val heading = Headings.isHeading(line.text)
                 val newParagraph = heading || afterHeading ||
                     (line.paragraph && full.isNotEmpty() && full.last() in SENTENCE_END && startsSentence(line.text))
@@ -263,35 +288,55 @@ object BookTextBuilder {
         val result = ArrayList<Sentence>()
         var previousEnd = 0
         var nextHeading = 0
+        var nextFigure = 0
         for ((offset, sentence) in SentenceSplitter.splitWithOffsets(text)) {
             while (nextHeading < headings.size && headings[nextHeading].last < offset) nextHeading++
+            // A picture is shown before the first sentence that starts after it, so no sentence is cut in two.
+            val here = ArrayList<String>()
+            while (nextFigure < figures.size && figures[nextFigure].first <= offset) here.add(figures[nextFigure++].second)
             result.add(
                 Sentence(
                     text = sentence,
                     page = pageOf(offset, pageStarts),
-                    paragraph = result.isEmpty() || text.indexOf('\n', previousEnd) in previousEnd until offset,
+                    paragraph = result.isEmpty() || here.isNotEmpty() || text.indexOf('\n', previousEnd) in previousEnd until offset,
                     heading = nextHeading < headings.size && offset in headings[nextHeading],
+                    figures = here,
                 )
             )
             previousEnd = offset + sentence.length
         }
-        return result
+        return withTrailingFigures(result, figures.drop(nextFigure).map { it.second })
+    }
+
+    /** Pictures after the last sentence of the book have no sentence to stand before; they join the last one. */
+    private fun withTrailingFigures(sentences: ArrayList<Sentence>, rest: List<String>): List<Sentence> {
+        if (rest.isNotEmpty() && sentences.isNotEmpty()) {
+            val last = sentences.last()
+            sentences[sentences.size - 1] = last.copy(paragraph = true, figures = last.figures + rest)
+        }
+        return sentences
     }
 
     /** Sentences of a book whose file marks its paragraphs and titles. Such books have no pages, so a page is counted every [PAGE_CHARS] characters. */
     fun fromBlocks(blocks: List<Block>): List<Sentence> {
         val result = ArrayList<Sentence>()
         var chars = 0
+        val pending = ArrayList<String>()
         for (block in blocks) {
+            if (block.image != null) {
+                pending.add(block.image)
+                continue
+            }
             val text = TextCleaner.normalize(block.text)
             if (text.none { it.isLetterOrDigit() }) continue
             val heading = block.heading || Headings.isHeading(text)
             SentenceSplitter.split(text).forEachIndexed { index, sentence ->
-                result.add(Sentence(sentence, 1 + chars / PAGE_CHARS, paragraph = index == 0, heading = heading))
+                result.add(Sentence(sentence, 1 + chars / PAGE_CHARS, paragraph = index == 0, heading = heading, figures = pending.toList()))
+                pending.clear()
                 chars += sentence.length + 1
             }
         }
-        return result
+        return withTrailingFigures(result, pending)
     }
 
     const val PAGE_CHARS = 1800
@@ -312,12 +357,15 @@ object BookTextBuilder {
             if (text.length > 70 || text.last() in ".!?…") return null
             return text.filter { it.isLetter() }.lowercase().takeIf { it.length >= 4 }
         }
-        fun edges(lines: List<TextCleaner.Line>): List<Int> =
-            if (lines.size <= 1) lines.indices.toList() else listOf(0, lines.size - 1)
+        fun edges(lines: List<TextCleaner.Line>): List<Int> {
+            val first = lines.indexOfFirst { it.figure == null }
+            val last = lines.indexOfLast { it.figure == null }
+            return if (first < 0) emptyList() else if (first == last) listOf(first) else listOf(first, last)
+        }
 
         val counts = HashMap<String, Int>()
         for (lines in pages) for (i in edges(lines)) key(lines[i])?.let { counts[it] = (counts[it] ?: 0) + 1 }
-        val bookWide = maxOf(3, pages.count { it.isNotEmpty() } * 3 / 10)
+        val bookWide = maxOf(3, pages.count { page -> page.any { it.figure == null } } * 3 / 10)
         val seen = HashSet<String>()
         for (lines in pages) {
             for (i in edges(lines).reversed()) {

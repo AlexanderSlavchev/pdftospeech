@@ -30,6 +30,7 @@ class Library(context: Context) {
     private val textDir = File(context.filesDir, "books").apply { mkdirs() }
     private val coverDir = File(context.filesDir, "covers").apply { mkdirs() }
     private val ocrRoot = File(context.filesDir, "ocr")
+    private val figureRoot = File(context.filesDir, "figures")
 
     fun books(): List<Book> {
         val array = JSONArray(prefs.getString(KEY_BOOKS, "[]"))
@@ -63,10 +64,14 @@ class Library(context: Context) {
         prefs.edit().remove(KEY_BOOKMARKS + hash(uri)).apply()
         coverFile(uri).delete()
         ocrDir(uri).deleteRecursively()
+        figureDir(uri).deleteRecursively()
     }
 
     /** Where the recognized text of single pages is kept until the whole book is done. */
     fun ocrDir(uri: String): File = File(ocrRoot, hash(uri))
+
+    /** The illustrations, diagrams and tables of a book, as pictures named in its sentences. */
+    fun figureDir(uri: String): File = File(figureRoot, hash(uri))
 
     /** Picture of the book's first page; exists once it has been drawn. */
     fun coverFile(uri: String): File = File(coverDir, hash(uri) + ".jpg")
@@ -139,7 +144,9 @@ class Library(context: Context) {
                 if (parts.size < 3) {
                     null
                 } else {
-                    Sentence(parts[2], parts[0].toIntOrNull() ?: 1, paragraph = 'p' in parts[1], heading = 'h' in parts[1])
+                    val flags = parts[1].substringBefore(';')
+                    val figures = parts[1].substringAfter(';', "").split(',').filter { it.isNotEmpty() }
+                    Sentence(parts[2], parts[0].toIntOrNull() ?: 1, paragraph = 'p' in flags, heading = 'h' in flags, figures = figures)
                 }
             }.toList()
         }
@@ -216,6 +223,7 @@ class Library(context: Context) {
                 w.write('\t'.code)
                 if (s.paragraph) w.write('p'.code)
                 if (s.heading) w.write('h'.code)
+                if (s.figures.isNotEmpty()) w.write(";" + s.figures.joinToString(","))
                 w.write('\t'.code)
                 w.write(s.text.replace('\n', ' ').replace('\t', ' '))
                 w.write('\n'.code)

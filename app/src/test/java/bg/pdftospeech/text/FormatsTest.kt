@@ -156,4 +156,75 @@ class FormatsTest {
         assertEquals(listOf(0, 1), Search.find(s, "цар"))
         assertEquals(emptyList<Int>(), Search.find(s, "ц"))
     }
+
+    @Test
+    fun keepsPicturesAtTheirPlace() {
+        val seen = LinkedHashMap<String, List<Byte>>()
+        fun parseWithPictures(bytes: ByteArray, name: String): ParsedBook {
+            seen.clear()
+            val kind = Formats.detect(bytes.copyOf(minOf(bytes.size, 1024)), name)
+            return Formats.parse(kind, { n, b -> seen[n] = b.toList() }) { bytes.inputStream() }
+        }
+
+        val opf = """<package><manifest><item id="c1" href="Text/ch1.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>"""
+        val chapter = """<html><body><p>Преди. Още преди.</p><div><img alt="x" src="../Images/fig%201.png"/></div>
+            <p>Фиг. 1. Схема. След нея.</p><img src="http://example.com/a.png"/><p>Край.</p><img src="../Images/last.jpg"/></body></html>"""
+        val epub = parseWithPictures(
+            zip(
+                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""".toByteArray(),
+                "OEBPS/content.opf" to opf.toByteArray(),
+                "OEBPS/Text/ch1.xhtml" to chapter.toByteArray(),
+                "OEBPS/Images/fig 1.png" to byteArrayOf(7, 7),
+                "OEBPS/Images/last.jpg" to byteArrayOf(9),
+            ),
+            "kniga.epub",
+        )
+        assertEquals(mapOf("img1.png" to listOf<Byte>(7, 7), "img2.jpg" to listOf<Byte>(9)), seen)
+        val sentences = BookTextBuilder.fromBlocks(epub.blocks)
+        assertEquals(listOf("Преди.", "Още преди.", "Фиг. 1.", "Схема.", "След нея.", "Край."), sentences.map { it.text })
+        assertEquals(listOf("img1.png"), sentences[2].figures)
+        // A picture after the last sentence is shown with it rather than lost.
+        assertEquals(listOf("img2.jpg"), sentences[5].figures)
+        assertTrue(sentences.filterIndexed { i, _ -> i != 2 && i != 5 }.all { it.figures.isEmpty() })
+
+        val fb2 = """<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns:l="http://www.w3.org/1999/xlink"><description><title-info>
+            <coverpage><image l:href="#cover.jpg"/></coverpage></title-info></description><body><section><p>Първо.</p>
+            <image l:href="#pic.png"/><p>Второ.</p></section></body>
+            <binary id="cover.jpg" content-type="image/jpeg">AQID</binary><binary id="pic.png" content-type="image/png">BAUG
+            Bw==</binary></FictionBook>"""
+        val book = parseWithPictures(fb2.toByteArray(), "kniga.fb2")
+        assertEquals(mapOf("img1.png" to listOf<Byte>(4, 5, 6, 7)), seen)
+        assertEquals(listOf<Byte>(1, 2, 3), book.cover?.toList())
+        val fromFb2 = BookTextBuilder.fromBlocks(book.blocks)
+        assertEquals(listOf("Първо.", "Второ."), fromFb2.map { it.text })
+        assertEquals(listOf("img1.png"), fromFb2[1].figures)
+
+        val document = """<w:document><w:body><w:p><w:r><w:t>Текст.</w:t></w:r></w:p><w:p><w:r><w:drawing><a:blip r:embed="rId5"/></w:drawing></w:r></w:p>
+            <w:p><w:r><w:t>След картинката.</w:t></w:r></w:p></w:body></w:document>"""
+        val rels = """<Relationships><Relationship Id="rId5" Type="x/image" Target="media/image1.jpeg"/></Relationships>"""
+        val docx = parseWithPictures(
+            zip("word/document.xml" to document.toByteArray(), "word/_rels/document.xml.rels" to rels.toByteArray(), "word/media/image1.jpeg" to byteArrayOf(5)),
+            "doc.docx",
+        )
+        assertEquals(mapOf("img1.jpeg" to listOf<Byte>(5)), seen)
+        assertEquals(listOf("img1.jpeg"), BookTextBuilder.fromBlocks(docx.blocks)[1].figures)
+
+        // Without anyone asking for the pictures the text is the same and nothing is read for them.
+        val plain = Formats.parse(Formats.Kind.FB2) { fb2.toByteArray().inputStream() }
+        assertEquals(listOf("Първо.", "Второ."), plain.blocks.map { it.text })
+    }
+
+    @Test
+    fun placesPicturesOfPdfPagesBetweenSentences() {
+        val mark = TextCleaner.FIGURE_MARK
+        val page1 = "Първото изречение е тук. Второто започва\n${mark}p1_0.jpg\nи свършва след картинката. Трето.\n"
+        val page2 = "${mark}p2_0.jpg\nНова страница.\n${mark}p2_1.jpg\n"
+        val sentences = BookTextBuilder.build(listOf(page1, page2))
+        assertEquals(
+            listOf("Първото изречение е тук.", "Второто започва и свършва след картинката.", "Трето.", "Нова страница."),
+            sentences.map { it.text },
+        )
+        assertEquals(listOf(emptyList(), emptyList(), listOf("p1_0.jpg"), listOf("p2_0.jpg", "p2_1.jpg")), sentences.map { it.figures })
+        assertTrue(sentences[2].paragraph)
+    }
 }

@@ -55,7 +55,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class LoadStage { OPENING, TEXT, RECOGNIZING, IMPORTING }
+enum class LoadStage { OPENING, TEXT, FIGURES, RECOGNIZING, IMPORTING }
 
 data class ReaderState(
     val book: Book? = null,
@@ -421,6 +421,10 @@ class ReaderController(private val app: Application) : SpeechListener {
         val scan = scans.isScan(key)
         val pages: MutableList<String>
         val open: () -> PageImages
+        val figureDir = library.figureDir(key)
+        var pdf: bg.pdftospeech.pdf.PdfText? = null
+        // Pictures of photographed pages are named after their page and stay; anything else is found anew.
+        if (!scan) withContext(Dispatchers.IO) { figureDir.deleteRecursively() }
         if (scan) {
             val files = withContext(Dispatchers.IO) {
                 scans.migrateRecognized(key, library.ocrDir(key))
@@ -450,19 +454,42 @@ class ReaderController(private val app: Application) : SpeechListener {
                 }
                 _state.update { it.copy(loadStage = LoadStage.TEXT) }
                 return withContext(Dispatchers.IO) {
-                    val parsed = Formats.parse(kind) { resolver.openInputStream(uri) ?: throw java.io.IOException("файлът не може да се отвори") }
+                    val onImage = { name: String, bytes: ByteArray ->
+                        // Tiny pictures are ornaments and bullets, not illustrations.
+                        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        if (bounds.outWidth >= 48 && bounds.outHeight >= 48) {
+                            figureDir.mkdirs()
+                            java.io.File(figureDir, name).writeBytes(bytes)
+                        }
+                    }
+                    val parsed = Formats.parse(kind, onImage) { resolver.openInputStream(uri) ?: throw java.io.IOException("файлът не може да се отвори") }
                     parsed.cover?.let { if (CoverRenderer.fromBytes(it, library.coverFile(key))) _covers.update { n -> n + 1 } }
                     Extracted(BookTextBuilder.fromBlocks(parsed.blocks), parsed.title?.trim()?.takeIf { it.isNotEmpty() }?.take(120), "text")
                 }
             }
             _state.update { it.copy(loadStage = LoadStage.TEXT) }
-            pages = extractor.extract(uri) { page, total -> _state.update { it.copy(loadPage = page, loadTotal = total) } }.toMutableList()
+            pdf = extractor.extract(uri) { page, total -> _state.update { it.copy(loadPage = page, loadTotal = total) } }
+            pages = pdf.pages
             open = { PdfPageImages(app, uri) }
         }
         val format = if (scan) "scan" else "pdf"
         val pictures = pages.indices.filter { index -> pages[index].count { it.isLetter() } < 10 }
         // A few pages without text in a normal book are illustrations; many of them mean the book was scanned.
-        if (pictures.isNotEmpty() && (scan || pictures.size * 5 >= pages.size)) {
+        val recognize = pictures.isNotEmpty() && (scan || pictures.size * 5 >= pages.size)
+        if (pdf != null) {
+            _state.update { it.copy(loadStage = LoadStage.FIGURES, loadPage = 0) }
+            try {
+                extractor.addFigures(uri, pdf, skip = if (recognize) pictures.toSet() else emptySet(), directory = figureDir) { page, total ->
+                    _state.update { it.copy(loadPage = page, loadTotal = total) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // The book is read without its pictures.
+            }
+        }
+        if (recognize) {
             _state.update { it.copy(loadStage = LoadStage.RECOGNIZING, loadPage = 0, loadTotal = pictures.size, loadMinutesLeft = null) }
             WorkService.start(app)
             val started = SystemClock.elapsedRealtime()
@@ -491,7 +518,7 @@ class ReaderController(private val app: Application) : SpeechListener {
                     }
                     val images = withContext(Dispatchers.IO) { open() }
                     try {
-                        BookRecognizer(app, library.ocrDir(key)).recognize(
+                        BookRecognizer(app, library.ocrDir(key), figureDir).recognize(
                             images, pictures,
                             onPage = { page, text ->
                                 known[page] = text
@@ -579,6 +606,38 @@ class ReaderController(private val app: Application) : SpeechListener {
         cancelExport()
         _state.value = ReaderState()
         _books.value = library.books()
+    }
+
+    /** Reads the file of [book] anew (the text, and the illustrations in it), keeping the reader's place. */
+    fun rereadBook(book: Book) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                library.deleteText(book.uri)
+                library.ocrDir(book.uri).deleteRecursively()
+            }
+            openBook(Uri.parse(book.uri))
+        }
+    }
+
+    /** The file of a picture named in a sentence of the open book. */
+    fun figureFile(name: String): java.io.File? = _state.value.book?.let { java.io.File(library.figureDir(it.uri), name) }
+
+    /** Whether the open book has pages that can be shown as they are (a PDF or photographed pages). */
+    val hasPagePictures: Boolean get() = _state.value.book?.let { scans.isScan(it.uri) || it.format in setOf("", "pdf") } == true
+
+    /** The picture of page [page] (counted from 1) of the open book, or null if it cannot be drawn. */
+    suspend fun pagePicture(page: Int): android.graphics.Bitmap? {
+        val book = _state.value.book ?: return null
+        return withContext(Dispatchers.IO) {
+            try {
+                val images: PageImages = if (scans.isScan(book.uri)) ScanPageImages(scans.pages(book.uri)) else PdfPageImages(app, Uri.parse(book.uri))
+                images.use { if (page - 1 in 0 until it.count) it.render(page - 1) else null }
+            } catch (e: Exception) {
+                null
+            } catch (e: OutOfMemoryError) {
+                null
+            }
+        }
     }
 
     fun renameBook(book: Book, title: String) {

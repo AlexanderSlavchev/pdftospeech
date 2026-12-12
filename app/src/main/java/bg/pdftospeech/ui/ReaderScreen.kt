@@ -104,6 +104,9 @@ import bg.pdftospeech.text.Sentence
 import bg.pdftospeech.text.Stress
 import bg.pdftospeech.tts.EngineStatus
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.ui.layout.onSizeChanged
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -118,6 +121,13 @@ fun ReaderScreen(reader: ReaderController, state: ReaderState) {
     var bookmarkOpen by remember { mutableStateOf(false) }
     var exportAsking by remember { mutableStateOf(false) }
     var listening by rememberSaveable { mutableStateOf(false) }
+    // A picture of the book opened on the whole screen: an illustration, or a page as it is printed.
+    var figureOpen by remember { mutableStateOf<java.io.File?>(null) }
+    var pageOpen by remember { mutableStateOf<Int?>(null) }
+    figureOpen?.let { file ->
+        PictureViewer("Илюстрация", load = { withContext(Dispatchers.IO) { decodeSampled(file, 3000) } }, onClose = { figureOpen = null })
+    }
+    pageOpen?.let { page -> PictureViewer("Страница $page", load = { reader.pagePicture(page) }, onClose = { pageOpen = null }) }
     val hasText = state.sentences.isNotEmpty()
     var stressWord by remember { mutableStateOf<String?>(null) }
     val askForNotifications = rememberNotificationRequest()
@@ -171,6 +181,10 @@ fun ReaderScreen(reader: ReaderController, state: ReaderState) {
                                     )
                                 }
                                 entry("Режим „само слушане“") { listening = true }
+                                if (reader.hasPagePictures) {
+                                    val page = state.sentences.getOrNull(state.current)?.page ?: 1
+                                    entry("Виж страницата, както е в книгата") { pageOpen = page }
+                                }
                                 entry("Добави отметка") { bookmarkOpen = true }
                                 entry("Таймер за заспиване") { sleepOpen = true }
                                 entry(if (state.chapters.isEmpty()) "Запиши книгата като звук" else "Запиши главата като звук") { exportAsking = true }
@@ -201,7 +215,7 @@ fun ReaderScreen(reader: ReaderController, state: ReaderState) {
                     // On tablets and with the phone on its side the lines stay short enough to read comfortably.
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                         Box(Modifier.widthIn(max = 720.dp)) {
-                            BookText(reader, state, onWord = { stressWord = it })
+                            BookText(reader, state, onWord = { stressWord = it }, onFigure = { figureOpen = it })
                         }
                     }
                 }
@@ -232,13 +246,15 @@ private fun RecognizingBanner(state: ReaderState) {
 
 /** The book as running text in paragraphs; the sentence being read is highlighted and a tap starts from there. */
 @Composable
-private fun BookText(reader: ReaderController, state: ReaderState, onWord: (String) -> Unit) {
+private fun BookText(reader: ReaderController, state: ReaderState, onWord: (String) -> Unit, onFigure: (java.io.File) -> Unit) {
     val fontSize by reader.fontSize.collectAsStateWithLifecycle()
     val paragraphs = remember(state.sentences) { Paragraphs.group(state.sentences) }
     val currentParagraph = Paragraphs.indexOf(paragraphs, state.current)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentParagraph)
     // Layouts of the paragraphs on screen, to find where inside a paragraph a sentence is.
     val layouts = remember(state.sentences, fontSize) { HashMap<Int, TextLayoutResult>() }
+    // Height of the pictures shown above a paragraph, which push its text down.
+    val pictureHeights = remember(state.sentences) { HashMap<Int, Int>() }
     val topMargin = with(LocalDensity.current) { 56.dp.toPx() }
     var firstRun by remember { mutableStateOf(true) }
     LaunchedEffect(state.current, state.playing, fontSize) {
@@ -255,12 +271,20 @@ private fun BookText(reader: ReaderController, state: ReaderState, onWord: (Stri
         }
         val offset = paragraphs[currentParagraph].offsetOf(state.current)
         val top = layout?.let { it.getLineTop(it.getLineForOffset(offset.coerceIn(0, it.layoutInput.text.length))) } ?: 0f
-        val scroll = (top - topMargin).toInt().coerceAtLeast(0)
+        // The sentence right after a picture is read with the picture in view.
+        val pictures = if (state.current == paragraphs[currentParagraph].first) 0 else pictureHeights[currentParagraph] ?: 0
+        val scroll = (top + pictures - topMargin).toInt().coerceAtLeast(0)
         if (firstRun) listState.scrollToItem(currentParagraph, scroll) else listState.animateScrollToItem(currentParagraph, scroll)
         firstRun = false
     }
     LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
         itemsIndexed(paragraphs) { index, paragraph ->
+            val figures = state.sentences[paragraph.first].figures
+            if (figures.isNotEmpty()) {
+                Column(Modifier.onSizeChanged { pictureHeights[index] = it.height }) {
+                    figures.forEach { name -> reader.figureFile(name)?.let { file -> FigureImage(file, onOpen = { onFigure(file) }) } }
+                }
+            }
             ParagraphText(
                 paragraph = paragraph,
                 sentences = state.sentences,
@@ -612,6 +636,7 @@ private fun LoadingView(state: ReaderState) {
                         modifier = Modifier.padding(top = 16.dp),
                     )
                 }
+                LoadStage.FIGURES -> Text("Търсене на илюстрации: страница ${state.loadPage} от ${state.loadTotal}")
                 LoadStage.IMPORTING -> Text("Подготвяне на снимките: ${state.loadPage} от ${state.loadTotal}")
                 else -> Text("Извличане на текста: страница ${state.loadPage} от ${state.loadTotal}")
             }

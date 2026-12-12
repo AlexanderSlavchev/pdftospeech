@@ -1,6 +1,7 @@
 package bg.pdftospeech.ocr
 
 import android.content.Context
+import bg.pdftospeech.figures.PageInk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -17,7 +18,12 @@ import java.util.concurrent.atomic.AtomicInteger
  * [workDir] at once, so work that was interrupted (the app closed, the phone restarted) goes on from
  * where it stopped instead of starting over.
  */
-class BookRecognizer(private val context: Context, private val workDir: File) {
+class BookRecognizer(
+    private val context: Context,
+    private val workDir: File,
+    /** Where the illustrations found on the pages are saved; null to leave them out. */
+    private val figureDir: File? = null,
+) {
 
     /**
      * Returns the text of the pages listed in [pages] (indices into [images]) in the form of PDF page text.
@@ -56,7 +62,16 @@ class BookRecognizer(private val context: Context, private val workDir: File) {
                             ensureActive()
                             val bitmap = drawing.withLock { withContext(Dispatchers.IO) { images.render(page) } }
                             val text = try {
-                                recognizer.recognize(bitmap)
+                                var figures = 0
+                                recognizer.recognize(
+                                    bitmap,
+                                    figureDir?.let { dir ->
+                                        { picture, box ->
+                                            val name = "${images.key(page)}_${figures}.jpg"
+                                            if (PageInk.saveCrop(picture, box, File(dir, name))) name.also { figures++ } else null
+                                        }
+                                    },
+                                )
                             } finally {
                                 bitmap.recycle()
                             }

@@ -11,7 +11,10 @@ import java.nio.charset.CodingErrorAction
 import java.util.zip.ZipInputStream
 
 /** A paragraph or a title of a book whose file says where paragraphs are (EPUB, FB2, DOCX, plain text). */
-class Block(val text: String, val heading: Boolean = false)
+class Block(val text: String, val heading: Boolean = false, val image: String? = null)
+
+/** Receives the pictures of a book as they are read from its file; a [Block] names the picture shown at its place. */
+typealias ImageSink = (name: String, bytes: ByteArray) -> Unit
 
 class ParsedBook(val title: String?, val blocks: List<Block>, val cover: ByteArray? = null)
 
@@ -34,9 +37,9 @@ object Formats {
         }
     }
 
-    fun parse(kind: Kind, open: () -> InputStream): ParsedBook = when (kind) {
-        Kind.ZIP -> zip(open)
-        Kind.FB2 -> fb2(open().use { it.readBytes() })
+    fun parse(kind: Kind, onImage: ImageSink? = null, open: () -> InputStream): ParsedBook = when (kind) {
+        Kind.ZIP -> zip(open, onImage)
+        Kind.FB2 -> fb2(open().use { it.readBytes() }, onImage)
         Kind.TEXT -> ParsedBook(null, plainText(open().use { it.readBytes() }))
         Kind.PDF -> throw IllegalArgumentException("PDF files are read elsewhere")
     }
@@ -122,7 +125,13 @@ object Formats {
      * Walks through XML or HTML without insisting that it is well formed: text between tags is collected,
      * a tag in [blockTags] ends the paragraph, text inside [headingTags] is a title, [skipTags] are left out whole.
      */
-    internal fun markupBlocks(s: String, blockTags: Set<String>, headingTags: Set<String>, skipTags: Set<String>): List<Block> {
+    internal fun markupBlocks(
+        s: String,
+        blockTags: Set<String>,
+        headingTags: Set<String>,
+        skipTags: Set<String>,
+        image: ((attributes: Map<String, String>) -> String?)? = null,
+    ): List<Block> {
         val blocks = ArrayList<Block>()
         val text = StringBuilder()
         var headingDepth = 0
@@ -182,6 +191,10 @@ object Formats {
                 }
                 name in blockTags -> flush()
                 name == "br" -> text.append(' ')
+                (name == "img" || name == "image") && !closing && image != null -> image(attributes(s.substring(lt, gt + 1)))?.let {
+                    flush()
+                    blocks.add(Block("", image = it))
+                }
             }
         }
         flush()
@@ -194,11 +207,48 @@ object Formats {
     private val xmlEncoding = Regex("""<\?xml[^>]*encoding\s*=\s*["']([^"']+)["']""")
     private val fb2Title = Regex("""<book-title[^>]*>(.*?)</book-title>""", RegexOption.DOT_MATCHES_ALL)
 
-    fun fb2(bytes: ByteArray): ParsedBook {
+    private val fb2Binary = Regex("""<binary\b([^>]*)>(.*?)</binary>""", RegexOption.DOT_MATCHES_ALL)
+    private val fb2Cover = Regex("""<coverpage>.*?<image\b([^>]*)>""", RegexOption.DOT_MATCHES_ALL)
+
+    /** Hands out names for the pictures a book refers to: "img1.jpg", "img2.png"… in the order they are first met. */
+    private class ImageNames {
+        val byReference = LinkedHashMap<String, String>()
+        fun nameOf(reference: String, extension: String): String = byReference.getOrPut(reference) {
+            val ext = extension.lowercase().filter { it.isLetterOrDigit() }.take(4).ifEmpty { "jpg" }
+            "img${byReference.size + 1}.$ext"
+        }
+    }
+
+    private fun href(attributes: Map<String, String>): String? =
+        attributes.entries.firstOrNull { it.key == "href" || it.key.endsWith(":href") }?.value
+
+    fun fb2(bytes: ByteArray, onImage: ImageSink? = null): ParsedBook {
         val prolog = String(bytes, 0, minOf(bytes.size, 300), Charsets.ISO_8859_1)
         val text = decode(bytes, xmlEncoding.find(prolog)?.groupValues?.get(1))
         val title = fb2Title.find(text)?.groupValues?.get(1)?.let { TextCleaner.normalize(unescape(it)) }?.takeIf { it.isNotEmpty() }
-        return ParsedBook(title, markupBlocks(text, fb2Blocks, fb2Headings, fb2Skip))
+        // The pictures stand at the end of the file, each under a name the text refers to.
+        val types = HashMap<String, String>()
+        val binaries = fb2Binary.findAll(text).associate { m ->
+            val attributes = attributes("<binary " + m.groupValues[1] + ">")
+            val id = attributes["id"].orEmpty()
+            types[id] = attributes["content-type"].orEmpty().substringAfter('/', "jpg").replace("jpeg", "jpg")
+            id to m.groups[2]!!.range
+        }
+        fun decodeBinary(id: String): ByteArray? = binaries[id]?.let { range ->
+            try {
+                java.util.Base64.getMimeDecoder().decode(text.substring(range.first, range.last + 1))
+            } catch (e: IllegalArgumentException) {
+                null
+            }
+        }
+        val names = ImageNames()
+        val blocks = markupBlocks(text, fb2Blocks, fb2Headings, fb2Skip) { attributes ->
+            val id = href(attributes)?.removePrefix("#")
+            if (onImage == null || id == null || id !in binaries) null else names.nameOf(id, types[id].orEmpty())
+        }
+        if (onImage != null) for ((id, name) in names.byReference) decodeBinary(id)?.let { onImage(name, it) }
+        val cover = fb2Cover.find(text)?.let { href(attributes("<image " + it.groupValues[1] + ">")) }?.removePrefix("#")?.let(::decodeBinary)
+        return ParsedBook(title, blocks, cover)
     }
 
     private val htmlBlocks = setOf(
@@ -207,12 +257,34 @@ object Formats {
     private val htmlHeadings = setOf("h1", "h2", "h3", "h4", "h5", "h6")
     private val htmlSkip = setOf("head", "script", "style", "svg", "nav")
 
-    fun html(text: String): List<Block> = markupBlocks(text, htmlBlocks, htmlHeadings, htmlSkip)
+    /** [image] turns the address of a picture in the page into the name it is kept under, or null to leave it out. */
+    fun html(text: String, image: ((src: String) -> String?)? = null): List<Block> =
+        markupBlocks(text, htmlBlocks, htmlHeadings, htmlSkip, image?.let { f -> { attributes -> attributes["src"]?.let(f) } })
 
     // ---------------------------------------------------------------- zip containers: EPUB, DOCX, zipped FB2
 
     private const val MAX_ENTRY = 60 * 1024 * 1024
-    private val textEntries = setOf("xml", "opf", "xhtml", "html", "htm", "fb2")
+    private val textEntries = setOf("xml", "opf", "xhtml", "html", "htm", "fb2", "rels")
+    private val imageEntries = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp")
+
+    /** Reads the files named in [wanted] from the archive, which is gone through once more for them. */
+    private fun readEntries(open: () -> InputStream, wanted: Set<String>, each: (name: String, bytes: ByteArray) -> Unit) {
+        if (wanted.isEmpty()) return
+        try {
+            ZipInputStream(open().buffered()).use { zip ->
+                var left = wanted.size
+                while (left > 0) {
+                    val entry = zip.nextEntry ?: break
+                    if (entry.name in wanted) {
+                        each(entry.name, readEntry(zip))
+                        left--
+                    }
+                }
+            }
+        } catch (e: IOException) {
+            // The text is there; the book is shown without the pictures that could not be read.
+        }
+    }
 
     private fun readEntry(zip: ZipInputStream): ByteArray {
         val out = ByteArrayOutputStream()
@@ -226,7 +298,7 @@ object Formats {
         return out.toByteArray()
     }
 
-    private fun zip(open: () -> InputStream): ParsedBook {
+    private fun zip(open: () -> InputStream, onImage: ImageSink?): ParsedBook {
         val files = HashMap<String, ByteArray>()
         ZipInputStream(open().buffered()).use { zip ->
             while (true) {
@@ -234,9 +306,22 @@ object Formats {
                 if (!entry.isDirectory && entry.name.substringAfterLast('.', "").lowercase() in textEntries) files[entry.name] = readEntry(zip)
             }
         }
-        files["META-INF/container.xml"]?.let { return epub(files, String(it, Charsets.UTF_8), open) }
-        files["word/document.xml"]?.let { return ParsedBook(null, docx(String(it, Charsets.UTF_8))) }
-        files.entries.firstOrNull { it.key.endsWith(".fb2", ignoreCase = true) }?.let { return fb2(it.value) }
+        files["META-INF/container.xml"]?.let { return epub(files, String(it, Charsets.UTF_8), open, onImage) }
+        files["word/document.xml"]?.let { document ->
+            val targets = files["word/_rels/document.xml.rels"]?.let { rels ->
+                relationship.findAll(String(rels, Charsets.UTF_8)).map { attributes(it.value) }
+                    .filter { "id" in it && "target" in it }.associate { it.getValue("id") to resolve("word/", it.getValue("target").removePrefix("/word/")) }
+            }.orEmpty()
+            val names = ImageNames()
+            val blocks = docx(String(document, Charsets.UTF_8)) { id ->
+                val target = targets[id]
+                val extension = target?.substringAfterLast('.', "").orEmpty().lowercase()
+                if (onImage == null || target == null || extension !in imageEntries) null else names.nameOf(target, extension)
+            }
+            if (onImage != null) readEntries(open, names.byReference.keys) { entry, bytes -> onImage(names.byReference.getValue(entry), bytes) }
+            return ParsedBook(null, blocks)
+        }
+        files.entries.firstOrNull { it.key.endsWith(".fb2", ignoreCase = true) }?.let { return fb2(it.value, onImage) }
         throw IOException("този вид файл не се поддържа")
     }
 
@@ -244,6 +329,7 @@ object Formats {
     private fun attributes(tag: String): Map<String, String> =
         attribute.findAll(tag).associate { it.groupValues[1].lowercase() to unescape(it.groupValues[3].ifEmpty { it.groupValues[4] }) }
 
+    private val relationship = Regex("""<Relationship\b[^>]*>""")
     private val rootFile = Regex("""<rootfile\b[^>]*>""")
     private val manifestItem = Regex("""<(?:\w+:)?item\b[^>]*>""")
     private val spineItem = Regex("""<(?:\w+:)?itemref\b[^>]*>""")
@@ -268,36 +354,36 @@ object Formats {
         return parts.joinToString("/")
     }
 
-    private fun epub(files: Map<String, ByteArray>, container: String, open: () -> InputStream): ParsedBook {
+    private fun epub(files: Map<String, ByteArray>, container: String, open: () -> InputStream, onImage: ImageSink?): ParsedBook {
         val opfPath = rootFile.find(container)?.let { attributes(it.value)["full-path"] } ?: throw IOException("повреден EPUB файл")
         val opf = files[opfPath]?.let { decode(it) } ?: throw IOException("повреден EPUB файл")
         val base = opfPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
         val items = manifestItem.findAll(opf).map { attributes(it.value) }.filter { "id" in it && "href" in it }.toList()
         val byId = items.associateBy { it.getValue("id") }
         val blocks = ArrayList<Block>()
+        val names = ImageNames()
         for (ref in spineItem.findAll(opf)) {
             val item = byId[attributes(ref.value)["idref"]] ?: continue
-            val bytes = files[resolve(base, item.getValue("href"))] ?: continue
+            val path = resolve(base, item.getValue("href"))
+            val bytes = files[path] ?: continue
+            val folder = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
             val prolog = String(bytes, 0, minOf(bytes.size, 300), Charsets.ISO_8859_1)
-            blocks.addAll(html(decode(bytes, xmlEncoding.find(prolog)?.groupValues?.get(1))))
+            blocks.addAll(
+                html(decode(bytes, xmlEncoding.find(prolog)?.groupValues?.get(1))) { src ->
+                    val extension = src.substringBefore('#').substringBefore('?').substringAfterLast('.', "").lowercase()
+                    if (onImage == null || extension !in imageEntries || src.startsWith("data:") || "://" in src) null
+                    else names.nameOf(resolve(folder, src), extension)
+                }
+            )
         }
         val title = dcTitle.find(opf)?.groupValues?.get(1)?.let { TextCleaner.normalize(unescape(it)) }?.takeIf { it.isNotEmpty() }
         val coverId = metaTag.findAll(opf).map { attributes(it.value) }.firstOrNull { it["name"] == "cover" }?.get("content")
         val coverItem = items.firstOrNull { "cover-image" in it["properties"].orEmpty() } ?: byId[coverId]
-        val cover = coverItem?.get("href")?.let { href ->
-            val wanted = resolve(base, href)
-            try {
-                ZipInputStream(open().buffered()).use { zip ->
-                    var found: ByteArray? = null
-                    while (found == null) {
-                        val entry = zip.nextEntry ?: break
-                        if (entry.name == wanted) found = readEntry(zip)
-                    }
-                    found
-                }
-            } catch (e: IOException) {
-                null
-            }
+        val coverPath = coverItem?.get("href")?.let { resolve(base, it) }
+        var cover: ByteArray? = null
+        readEntries(open, names.byReference.keys + listOfNotNull(coverPath)) { entry, bytes ->
+            if (entry == coverPath) cover = bytes
+            names.byReference[entry]?.let { onImage?.invoke(it, bytes) }
         }
         return ParsedBook(title, blocks, cover)
     }
@@ -307,7 +393,10 @@ object Formats {
     private val docxRun = Regex("""<w:t(?:\s[^>]*)?>(.*?)</w:t>|<w:tab\b[^>]*/>|<w:br\b[^>]*/>|<w:cr\b[^>]*/>""", RegexOption.DOT_MATCHES_ALL)
     private val docxHeadingStyle = Regex("""^(heading|title|subtitle|заглавие)""", RegexOption.IGNORE_CASE)
 
-    fun docx(document: String): List<Block> {
+    private val docxPicture = Regex("""\br:embed="([^"]+)"""")
+
+    /** [image] turns the relationship id of a picture into the name it is kept under, or null to leave it out. */
+    fun docx(document: String, image: ((id: String) -> String?)? = null): List<Block> {
         val blocks = ArrayList<Block>()
         for (p in docxParagraph.findAll(document)) {
             val text = StringBuilder()
@@ -315,9 +404,11 @@ object Formats {
                 if (run.value.startsWith("<w:t") && !run.value.startsWith("<w:tab")) text.append(unescape(run.groupValues[1])) else text.append(' ')
             }
             val clean = TextCleaner.normalize(text.toString())
-            if (clean.isEmpty()) continue
-            val style = docxStyle.find(p.value)?.groupValues?.get(1).orEmpty()
-            blocks.add(Block(clean, heading = docxHeadingStyle.containsMatchIn(style) && clean.length <= 200))
+            if (clean.isNotEmpty()) {
+                val style = docxStyle.find(p.value)?.groupValues?.get(1).orEmpty()
+                blocks.add(Block(clean, heading = docxHeadingStyle.containsMatchIn(style) && clean.length <= 200))
+            }
+            if (image != null) for (picture in docxPicture.findAll(p.value)) image(picture.groupValues[1])?.let { blocks.add(Block("", image = it)) }
         }
         return blocks
     }

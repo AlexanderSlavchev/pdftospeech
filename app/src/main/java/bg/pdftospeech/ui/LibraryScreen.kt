@@ -371,6 +371,7 @@ private fun BookMenu(reader: ReaderController, book: Book, onRename: () -> Unit,
                 )
             }
             entry("Преименувай", onRename)
+            entry("Прочети файла наново (с илюстрациите)") { reader.rereadBook(book) }
             if (reader.isScan(book)) {
                 entry("Добави страници", onAddPages)
                 entry("Подреди или махни страници", onPages)
