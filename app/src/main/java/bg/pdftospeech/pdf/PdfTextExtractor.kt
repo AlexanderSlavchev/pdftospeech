@@ -2,8 +2,6 @@ package bg.pdftospeech.pdf
 
 import android.content.Context
 import android.net.Uri
-import bg.pdftospeech.text.BookTextBuilder
-import bg.pdftospeech.text.Sentence
 import bg.pdftospeech.text.TextCleaner
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
@@ -18,10 +16,10 @@ import kotlin.coroutines.coroutineContext
 class PdfTextExtractor(private val context: Context) {
 
     /**
-     * Reads the text layer of the PDF at [uri] and returns it as sentences.
-     * An empty result means the PDF has no text layer (a scanned book).
+     * Reads the text layer of the PDF at [uri] and returns the raw text of every page.
+     * Pages without text are scanned images; their text has to be recognized.
      */
-    suspend fun extract(uri: Uri, onProgress: (page: Int, total: Int) -> Unit): List<Sentence> =
+    suspend fun extract(uri: Uri, onProgress: (page: Int, total: Int) -> Unit): List<String> =
         withContext(Dispatchers.IO) {
             PDFBoxResourceLoader.init(context.applicationContext)
             val input = context.contentResolver.openInputStream(uri)
@@ -42,7 +40,7 @@ class PdfTextExtractor(private val context: Context) {
                         pages.add(stripper.getText(document))
                         onProgress(page, total)
                     }
-                    BookTextBuilder.build(pages)
+                    pages
                 }
             }
         }

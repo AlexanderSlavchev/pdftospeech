@@ -2,6 +2,7 @@ package bg.pdftospeech.pdf
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -10,6 +11,26 @@ import java.io.File
 /** Draws the first page of a PDF as a small picture for the list of books. */
 object CoverRenderer {
     private const val WIDTH = 360
+
+    /** The same for a book of photographed pages: [page] is the picture of its first page. */
+    fun fromPicture(page: File, target: File): Boolean = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(page.path, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= WIDTH) sample *= 2
+        val bitmap = BitmapFactory.decodeFile(page.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        if (bitmap == null) {
+            false
+        } else {
+            target.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out) }
+            bitmap.recycle()
+            true
+        }
+    } catch (e: Exception) {
+        false
+    } catch (e: OutOfMemoryError) {
+        false
+    }
 
     /** Returns false when the page could not be drawn (file gone, protected or damaged). */
     fun render(context: Context, uri: Uri, target: File): Boolean = try {

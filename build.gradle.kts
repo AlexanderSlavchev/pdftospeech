@@ -52,3 +52,27 @@ tasks.register("downloadBgmttsModels") {
         }
     }
 }
+
+/**
+ * Bulgarian data for the Tesseract text recognizer (Apache 2.0, tesseract-ocr/tessdata_fast 4.1.0), used for
+ * scanned PDFs and photographed pages. Fetched once into models/tessdata and packed into the APK.
+ */
+val ocrDataUrl = "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@4.1.0/bul.traineddata"
+val ocrDataSha256 = "aebc9b0fcc8cfaf8a9f38a02bb7b85052bd850744696a2c11cf0081820e5b21e"
+
+tasks.register("downloadOcrData") {
+    val target = layout.projectDirectory.file("models/tessdata/bul.traineddata").asFile
+    val url = ocrDataUrl
+    val expected = ocrDataSha256
+    outputs.file(target)
+    doLast {
+        fun sha256(file: File): String =
+            MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+        if (target.exists() && sha256(target) == expected) return@doLast
+        target.parentFile.mkdirs()
+        val tmp = File(target.parentFile, target.name + ".part")
+        URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+        check(sha256(tmp) == expected) { "Checksum mismatch for ${target.name}" }
+        tmp.renameTo(target)
+    }
+}

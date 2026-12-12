@@ -57,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -87,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import bg.pdftospeech.LoadStage
 import bg.pdftospeech.R
 import bg.pdftospeech.ReaderController
 import bg.pdftospeech.ReaderState
@@ -132,8 +135,8 @@ fun ReaderScreen(reader: ReaderController, state: ReaderState) {
                 state.loading -> LoadingView(state)
                 state.error != null && !hasText -> Message(state.error)
                 state.noText -> Message(
-                    "В този PDF няма текст — страниците са сканирани изображения. " +
-                        "Разпознаването на текст от снимки още не се поддържа."
+                    "На страниците не беше открит текст. Ако са снимани, опитайте с по-ясни снимки: " +
+                        "цялата страница, без сенки, на добра светлина."
                 )
                 else -> Column {
                     if (engineStatus == EngineStatus.NO_BULGARIAN_VOICE || engineStatus == EngineStatus.FAILED) {
@@ -543,10 +546,37 @@ private fun LoadingView(state: ReaderState) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // The phone must not fall asleep in the middle of a long recognition.
+        val view = LocalView.current
+        DisposableEffect(Unit) {
+            view.keepScreenOn = true
+            onDispose { view.keepScreenOn = false }
+        }
         if (state.loadTotal > 0) {
             LinearProgressIndicator(progress = { state.loadPage.toFloat() / state.loadTotal }, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(16.dp))
-            Text("Извличане на текста: страница ${state.loadPage} от ${state.loadTotal}")
+            when (state.loadStage) {
+                LoadStage.RECOGNIZING -> {
+                    Text("Разпознаване на текста: ${state.loadPage} от ${state.loadTotal} страници", textAlign = TextAlign.Center)
+                    state.loadMinutesLeft?.let {
+                        Text(
+                            if (it <= 1) "Остава около минута" else "Остават около $it минути",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    Text(
+                        "Страниците са снимки, затова текстът се разпознава – това става веднъж за книга. " +
+                            "Дръжте приложението отворено; ако го затворите, после продължава оттам, докъдето е стигнало.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 16.dp),
+                    )
+                }
+                LoadStage.IMPORTING -> Text("Подготвяне на снимките: ${state.loadPage} от ${state.loadTotal}")
+                else -> Text("Извличане на текста: страница ${state.loadPage} от ${state.loadTotal}")
+            }
         } else {
             CircularProgressIndicator()
             Spacer(Modifier.height(16.dp))

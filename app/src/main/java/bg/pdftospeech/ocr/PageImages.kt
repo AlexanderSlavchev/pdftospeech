@@ -1,0 +1,141 @@
+package bg.pdftospeech.ocr
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.pdf.PdfRenderer
+import android.media.ExifInterface
+import android.net.Uri
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+
+/** The pages of a book as pictures, for text recognition. [render] is called from one thread at a time. */
+interface PageImages : Closeable {
+    val count: Int
+    fun render(index: Int): Bitmap
+}
+
+/** Pages of a PDF, drawn at about 300 dots per inch for a page the size of a book. */
+class PdfPageImages(context: Context, uri: Uri) : PageImages {
+    private val descriptor = context.contentResolver.openFileDescriptor(uri, "r") ?: throw IOException("Cannot open $uri")
+    private val renderer = try {
+        PdfRenderer(descriptor)
+    } catch (e: Exception) {
+        descriptor.close()
+        throw IOException("Cannot draw the pages of this PDF", e)
+    }
+    override val count: Int get() = renderer.pageCount
+
+    override fun render(index: Int): Bitmap = renderer.openPage(index).use { page ->
+        val scale = minOf(WIDTH.toFloat() / maxOf(1, page.width), MAX_SIDE.toFloat() / maxOf(1, page.height))
+        val bitmap = Bitmap.createBitmap(
+            (page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888,
+        )
+        bitmap.eraseColor(Color.WHITE)
+        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+        bitmap
+    }
+
+    override fun close() {
+        renderer.close()
+        descriptor.close()
+    }
+
+    private companion object {
+        const val WIDTH = 1700
+        const val MAX_SIDE = 2600
+    }
+}
+
+/** Photographed pages kept by the app: one JPEG file per page, in the order they were taken. */
+class ScanPageImages(private val files: List<File>) : PageImages {
+    override val count: Int get() = files.size
+
+    override fun render(index: Int): Bitmap {
+        val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        return BitmapFactory.decodeFile(files[index].path, options) ?: throw IOException("Cannot read ${files[index].name}")
+    }
+
+    override fun close() = Unit
+}
+
+/** Storage for books made of photographed pages. Such a book has the address "scan:<id>". */
+class ScanStore(private val context: Context) {
+    private val root = File(context.filesDir, "scans")
+
+    fun isScan(uri: String): Boolean = uri.startsWith(SCHEME)
+
+    private fun dir(uri: String) = File(root, uri.removePrefix(SCHEME).filter { it.isLetterOrDigit() })
+
+    fun pages(uri: String): List<File> = dir(uri).listFiles { f -> f.name.endsWith(".jpg") }.orEmpty().sortedBy { it.name }
+
+    fun delete(uri: String) {
+        if (isScan(uri)) dir(uri).deleteRecursively()
+    }
+
+    /**
+     * Copies the pictures into the app (turned upright and reduced to what recognition needs) and returns
+     * the address of the new book. Pictures that cannot be read are skipped.
+     */
+    fun import(pictures: List<Uri>, onProgress: (done: Int, total: Int) -> Unit): String {
+        val uri = SCHEME + System.currentTimeMillis()
+        val dir = dir(uri).apply { mkdirs() }
+        var saved = 0
+        pictures.forEachIndexed { index, picture ->
+            try {
+                val bitmap = load(picture)
+                if (bitmap != null) {
+                    File(dir, "%04d.jpg".format(++saved)).outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                    bitmap.recycle()
+                }
+            } catch (e: Exception) {
+                // An unreadable picture is left out; the others still make a book.
+            } catch (e: OutOfMemoryError) {
+                // The same for a picture too large for this phone.
+            }
+            onProgress(index + 1, pictures.size)
+        }
+        if (saved == 0) {
+            dir.deleteRecursively()
+            throw IOException("Нито една от снимките не можа да се прочете")
+        }
+        return uri
+    }
+
+    private fun load(picture: Uri): Bitmap? {
+        val resolver = context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(picture)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = resolver.openInputStream(picture)?.use { BitmapFactory.decodeStream(it, null, options) } ?: return null
+        val degrees = resolver.openInputStream(picture)?.use { stream ->
+            when (ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } ?: 0f
+        val scale = minOf(1f, MAX_SIDE.toFloat() / maxOf(decoded.width, decoded.height))
+        if (degrees == 0f && scale == 1f) return decoded
+        val matrix = Matrix().apply {
+            postScale(scale, scale)
+            postRotate(degrees)
+        }
+        return Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true).also { if (it != decoded) decoded.recycle() }
+    }
+
+    companion object {
+        const val SCHEME = "scan:"
+        private const val MAX_SIDE = 2600
+    }
+}

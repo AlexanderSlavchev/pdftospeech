@@ -21,6 +21,7 @@ class Library(context: Context) {
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
     private val textDir = File(context.filesDir, "books").apply { mkdirs() }
     private val coverDir = File(context.filesDir, "covers").apply { mkdirs() }
+    private val ocrRoot = File(context.filesDir, "ocr")
 
     fun books(): List<Book> {
         val array = JSONArray(prefs.getString(KEY_BOOKS, "[]"))
@@ -48,7 +49,11 @@ class Library(context: Context) {
         textFile(uri).delete()
         legacyTextFile(uri).delete()
         coverFile(uri).delete()
+        ocrDir(uri).deleteRecursively()
     }
+
+    /** Where the recognized text of single pages is kept until the whole book is done. */
+    fun ocrDir(uri: String): File = File(ocrRoot, hash(uri))
 
     /** Picture of the book's first page; exists once it has been drawn. */
     fun coverFile(uri: String): File = File(coverDir, hash(uri) + ".jpg")

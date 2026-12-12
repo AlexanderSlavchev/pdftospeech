@@ -14,8 +14,14 @@ import android.os.PowerManager
 import android.os.SystemClock
 import bg.pdftospeech.data.Book
 import bg.pdftospeech.data.Library
+import bg.pdftospeech.ocr.BookRecognizer
+import bg.pdftospeech.ocr.PageImages
+import bg.pdftospeech.ocr.PdfPageImages
+import bg.pdftospeech.ocr.ScanPageImages
+import bg.pdftospeech.ocr.ScanStore
 import bg.pdftospeech.pdf.CoverRenderer
 import bg.pdftospeech.pdf.PdfTextExtractor
+import bg.pdftospeech.text.BookTextBuilder
 import bg.pdftospeech.text.PositionMapper
 import bg.pdftospeech.text.Sentence
 import bg.pdftospeech.text.Stress
@@ -37,11 +43,16 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class LoadStage { OPENING, TEXT, RECOGNIZING, IMPORTING }
+
 data class ReaderState(
     val book: Book? = null,
     val loading: Boolean = false,
     val loadPage: Int = 0,
     val loadTotal: Int = 0,
+    val loadStage: LoadStage = LoadStage.OPENING,
+    /** Rough time left for text recognition, once it can be told. */
+    val loadMinutesLeft: Int? = null,
     val sentences: List<Sentence> = emptyList(),
     val current: Int = 0,
     val playing: Boolean = false,
@@ -60,6 +71,7 @@ class ReaderController(private val app: Application) : SpeechListener {
     private val scope = MainScope()
     private val library = Library(app)
     private val extractor = PdfTextExtractor(app)
+    private val scans = ScanStore(app)
 
     private val _books = MutableStateFlow(library.books())
     val books: StateFlow<List<Book>> = _books
@@ -128,6 +140,10 @@ class ReaderController(private val app: Application) : SpeechListener {
     private val wakeLock: PowerManager.WakeLock =
         (app.getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chetec:reading")
 
+    /** Text recognition of a whole book takes minutes; it must not stop when the screen goes off. */
+    private val ocrLock: PowerManager.WakeLock =
+        (app.getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chetec:ocr")
+
     private val usesNeural: Boolean get() = _voice.value.startsWith(NEURAL)
     private val engine: SpeechEngine? get() = if (usesNeural) neuralEngine else systemEngine
 
@@ -147,7 +163,14 @@ class ReaderController(private val app: Application) : SpeechListener {
     private suspend fun drawCover(uri: String) {
         val file = library.coverFile(uri)
         if (file.exists()) return
-        if (withContext(Dispatchers.IO) { CoverRenderer.render(app, Uri.parse(uri), file) }) _covers.update { it + 1 }
+        val drawn = withContext(Dispatchers.IO) {
+            if (scans.isScan(uri)) {
+                scans.pages(uri).firstOrNull()?.let { CoverRenderer.fromPicture(it, file) } ?: false
+            } else {
+                CoverRenderer.render(app, Uri.parse(uri), file)
+            }
+        }
+        if (drawn) _covers.update { it + 1 }
     }
 
     private fun startSystemEngine() {
@@ -186,12 +209,14 @@ class ReaderController(private val app: Application) : SpeechListener {
         pause()
         loadJob?.cancel()
         val app = app
-        try {
-            app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        } catch (e: SecurityException) {
-            // Not every provider offers a persistable grant; the text is cached after the first read.
-        }
         val key = uri.toString()
+        if (!scans.isScan(key)) {
+            try {
+                app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (e: SecurityException) {
+                // Not every provider offers a persistable grant; the text is cached after the first read.
+            }
+        }
         val known = library.find(key)
         val book = (known ?: Book(uri = key, title = displayName(uri))).copy(lastOpened = System.currentTimeMillis())
         _state.value = ReaderState(book = book, loading = true)
@@ -203,7 +228,7 @@ class ReaderController(private val app: Application) : SpeechListener {
                     // A book opened with an older version has its text stored without paragraphs and headings.
                     val legacy = withContext(Dispatchers.IO) { library.loadLegacyText(key) }
                     val extracted = try {
-                        extractor.extract(uri) { page, total -> _state.update { it.copy(loadPage = page, loadTotal = total) } }
+                        extractSentences(uri, key)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -216,6 +241,7 @@ class ReaderController(private val app: Application) : SpeechListener {
                         withContext(Dispatchers.IO) {
                             library.saveText(key, extracted)
                             library.deleteLegacyText(key)
+                            library.ocrDir(key).deleteRecursively()
                         }
                     }
                     extracted
@@ -244,6 +270,78 @@ class ReaderController(private val app: Application) : SpeechListener {
         }
     }
 
+    /**
+     * The sentences of a book read from its file: the text layer of a PDF, and text recognition for pages
+     * that are only pictures (a scanned PDF, photographed pages).
+     */
+    private suspend fun extractSentences(uri: Uri, key: String): List<Sentence> {
+        val scan = scans.isScan(key)
+        val pages: MutableList<String>
+        val open: () -> PageImages
+        if (scan) {
+            val files = withContext(Dispatchers.IO) { scans.pages(key) }
+            if (files.isEmpty()) throw java.io.IOException("снимките на страниците липсват")
+            pages = MutableList(files.size) { "" }
+            open = { ScanPageImages(files) }
+        } else {
+            _state.update { it.copy(loadStage = LoadStage.TEXT) }
+            pages = extractor.extract(uri) { page, total -> _state.update { it.copy(loadPage = page, loadTotal = total) } }.toMutableList()
+            open = { PdfPageImages(app, uri) }
+        }
+        val pictures = pages.indices.filter { index -> pages[index].count { it.isLetter() } < 10 }
+        // A few pages without text in a normal book are illustrations; many of them mean the book was scanned.
+        if (pictures.isNotEmpty() && (scan || pictures.size * 5 >= pages.size)) {
+            _state.update { it.copy(loadStage = LoadStage.RECOGNIZING, loadPage = 0, loadTotal = pictures.size, loadMinutesLeft = null) }
+            val started = SystemClock.elapsedRealtime()
+            val before = java.util.concurrent.atomic.AtomicInteger(-1)
+            if (!ocrLock.isHeld) ocrLock.acquire(MAX_OCR_MS)
+            try {
+                val recognized = withContext(Dispatchers.IO) { open() }.use { images ->
+                    BookRecognizer(app, library.ocrDir(key)).recognize(images, pictures) { done ->
+                        before.compareAndSet(-1, done) // pages already recognized in an earlier, interrupted run
+                        val fresh = done - before.get()
+                        val minutes = if (fresh >= 2) {
+                            ((SystemClock.elapsedRealtime() - started) / fresh * (pictures.size - done) / 60_000).toInt() + 1
+                        } else {
+                            null
+                        }
+                        _state.update { it.copy(loadPage = done, loadMinutesLeft = minutes) }
+                    }
+                }
+                for ((page, text) in recognized) pages[page] = text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Recognition is not possible for this file; go on with whatever text the PDF has.
+                if (pages.all { it.isBlank() }) throw e
+            } finally {
+                if (ocrLock.isHeld) ocrLock.release()
+            }
+        }
+        return withContext(Dispatchers.Default) { BookTextBuilder.build(pages) }
+    }
+
+    /** Makes a book out of photographed pages ([pictures] in reading order) and opens it. */
+    fun importScans(pictures: List<Uri>, title: String) {
+        pause()
+        loadJob?.cancel()
+        val draft = Book(uri = "", title = title)
+        _state.value = ReaderState(book = draft, loading = true, loadStage = LoadStage.IMPORTING, loadTotal = pictures.size)
+        loadJob = scope.launch {
+            val uri = try {
+                withContext(Dispatchers.IO) { scans.import(pictures) { done, total -> _state.update { it.copy(loadPage = done, loadTotal = total) } } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _state.value = ReaderState(book = draft, error = "Снимките не могат да бъдат прочетени: ${e.message ?: e.javaClass.simpleName}")
+                return@launch
+            }
+            library.save(Book(uri = uri, title = title, lastOpened = System.currentTimeMillis()))
+            _books.value = library.books()
+            openBook(Uri.parse(uri))
+        }
+    }
+
     fun closeBook() {
         pause()
         setSleepTimer(null)
@@ -254,6 +352,11 @@ class ReaderController(private val app: Application) : SpeechListener {
 
     fun removeBook(book: Book) {
         library.remove(book.uri)
+        scans.delete(book.uri)
+        if (scans.isScan(book.uri)) {
+            _books.value = library.books()
+            return
+        }
         try {
             app.contentResolver
                 .releasePersistableUriPermission(Uri.parse(book.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -537,6 +640,7 @@ class ReaderController(private val app: Application) : SpeechListener {
         private const val SAMPLE_TEXT = "Имало едно време един цар, който живеел в голям дворец. Какво ли го очаквало?"
         const val MAX_FONT = 32
         private const val MAX_SESSION_MS = 8 * 60 * 60 * 1000L
+        private const val MAX_OCR_MS = 3 * 60 * 60 * 1000L
         private const val DEFAULT_VOICE = NEURAL + BgmttsEngine.WOMAN
     }
 }

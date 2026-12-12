@@ -10,6 +10,10 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Only the Tesseract build for Android comes from here.
+        maven("https://jitpack.io") {
+            content { includeGroupByRegex("com\\.github\\.adaptech-cz.*") }
+        }
     }
 }
 rootProject.name = "pdftospeech"

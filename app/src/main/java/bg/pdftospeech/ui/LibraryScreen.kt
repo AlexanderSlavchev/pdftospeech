@@ -1,6 +1,22 @@
 package bg.pdftospeech.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.platform.LocalContext
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -65,20 +81,78 @@ fun LibraryScreen(reader: ReaderController) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) reader.openBook(uri)
     }
+    var addMenu by remember { mutableStateOf(false) }
+    // Pictures of pages that were just taken or chosen, waiting for a title.
+    var pictures by remember { mutableStateOf<List<Uri>?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(200)) { uris ->
+        if (uris.isNotEmpty()) pictures = uris
+    }
+    val scanner = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val pages = GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.pages?.map { it.imageUri }
+        if (result.resultCode == Activity.RESULT_OK && !pages.isNullOrEmpty()) pictures = pages
+    }
+    val context = LocalContext.current
+    fun scanPages() {
+        val activity = context.findActivity()
+        if (activity == null) {
+            notice = SCANNER_MISSING
+            return
+        }
+        val options = GmsDocumentScannerOptions.Builder()
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+            .setGalleryImportAllowed(true)
+            .build()
+        GmsDocumentScanning.getClient(options).getStartScanIntent(activity)
+            .addOnSuccessListener { sender ->
+                try {
+                    scanner.launch(IntentSenderRequest.Builder(sender).build())
+                } catch (e: Exception) {
+                    notice = SCANNER_MISSING
+                }
+            }
+            .addOnFailureListener { notice = SCANNER_MISSING }
+    }
     Scaffold(
         topBar = { TopAppBar(title = { Text("Моите книги") }) },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { picker.launch(arrayOf("application/pdf")) },
-                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                text = { Text("Отвори PDF") },
-            )
+            Box {
+                ExtendedFloatingActionButton(
+                    onClick = { addMenu = true },
+                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    text = { Text("Добави книга") },
+                )
+                DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Отвори PDF файл") },
+                        onClick = {
+                            addMenu = false
+                            picker.launch(arrayOf("application/pdf"))
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Снимай страници с камерата") },
+                        onClick = {
+                            addMenu = false
+                            scanPages()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Избери снимки от галерията") },
+                        onClick = {
+                            addMenu = false
+                            gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                    )
+                }
+            }
         },
     ) { padding ->
         if (books.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(padding).padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    "Още няма книги.\nНатиснете „Отвори PDF“, за да изберете файл за слушане.",
+                    "Още няма книги.\nНатиснете „Добави книга“, за да отворите PDF файл или да снимате страници от хартиена книга.",
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -111,6 +185,23 @@ fun LibraryScreen(reader: ReaderController) {
                 }
             }
         }
+        pictures?.let { chosen ->
+            ScanTitleDialog(
+                count = chosen.size,
+                onDismiss = { pictures = null },
+                onCreate = { title ->
+                    pictures = null
+                    reader.importScans(chosen, title)
+                },
+            )
+        }
+        notice?.let { message ->
+            AlertDialog(
+                onDismissRequest = { notice = null },
+                text = { Text(message) },
+                confirmButton = { TextButton(onClick = { notice = null }) { Text("Добре") } },
+            )
+        }
         toRemove?.let { book ->
             AlertDialog(
                 onDismissRequest = { toRemove = null },
@@ -128,6 +219,42 @@ fun LibraryScreen(reader: ReaderController) {
             )
         }
     }
+}
+
+private const val SCANNER_MISSING =
+    "Скенерът за страници (част от услугите на Google Play) не е наличен на този телефон. " +
+        "Снимайте страниците с камерата на телефона и после ги изберете от галерията."
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}
+
+@Composable
+private fun ScanTitleDialog(count: Int, onDismiss: () -> Unit, onCreate: (String) -> Unit) {
+    val suggestion = remember { "Снимани страници, " + SimpleDateFormat("d.M.yyyy HH:mm", Locale.ROOT).format(Date()) }
+    var title by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Нова книга от $count ${if (count == 1) "страница" else "страници"}") },
+        text = {
+            Column {
+                OutlinedTextField(value = title, onValueChange = { title = it.take(80) }, label = { Text("Заглавие") }, singleLine = true)
+                Text(
+                    "Текстът ще бъде разпознат от снимките. Това отнема няколко секунди на страница.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onCreate(title.trim().ifEmpty { suggestion }) }) { Text("Създай") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отказ") } },
+    )
 }
 
 private fun progressOf(book: Book): Float =

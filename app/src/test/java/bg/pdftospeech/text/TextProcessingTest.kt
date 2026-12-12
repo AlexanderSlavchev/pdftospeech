@@ -184,4 +184,17 @@ class TextProcessingTest {
         assertEquals(7..11, Stress.wordAt("Голяма вълна заля", 12))
         assertEquals(null, Stress.wordAt("a  b", 1))
     }
+
+    /** What Tesseract really returned for a tilted, unevenly lit photo of a book page. */
+    @Test
+    fun buildsABookFromRecognizedText() {
+        val recognized = javaClass.getResource("/ocr_photo_page.txt")!!.readText()
+        val book = BookTextBuilder.build(listOf(TextCleaner.fromRecognized(recognized)))
+        val text = book.map { it.text }
+        assertTrue(text.toString(), "Никой не знаел откъде идва, нито какво търси в тези далечни земи." in text)
+        assertTrue("Всяка сутрин той излизал на балкона и гледал как слънцето изгрява над долината, а птиците запявали своите песни." in text)
+        assertTrue("— Какъв хубав ден!" in text)
+        assertTrue("— казвал си той и се усмихвал." in text)
+        assertTrue("paragraphs: ${book.count { it.paragraph }}", book.count { it.paragraph } in 6..12)
+    }
 }

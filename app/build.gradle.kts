@@ -12,8 +12,8 @@ android {
         applicationId = "bg.pdftospeech"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.6.0"
         ndk {
             // The speech runtime ships native code per processor type; phones are ARM.
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -59,6 +59,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation(project(":bgmtts"))
+    // Text recognition for scanned PDFs and photographed pages (Tesseract; the only offline engine that reads Cyrillic).
+    implementation("com.github.adaptech-cz.Tesseract4Android:tesseract4android:4.8.0")
+    // Google's page scanner: camera with automatic cropping and straightening of pages.
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:${rootProject.extra["onnxVersion"]}")
 
     testImplementation("junit:junit:4.13.2")
@@ -67,5 +71,5 @@ dependencies {
 }
 
 tasks.named("preBuild") {
-    dependsOn(rootProject.tasks.named("downloadBgmttsModels"))
+    dependsOn(rootProject.tasks.named("downloadBgmttsModels"), rootProject.tasks.named("downloadOcrData"))
 }

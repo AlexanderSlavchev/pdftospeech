@@ -17,6 +17,8 @@ object TextCleaner {
     /** Hyphen-minus and the typographic hyphens that typesetting programs put at a line break. */
     private const val LINE_HYPHENS = "-\u2010\u2011"
 
+    private val looseHyphens = Regex("""(^|\s)-{1,2}(?=\s)""")
+
     /** Prefixes that keep their hyphen in Bulgarian ("по-добре", "най-много"). */
     private val hyphenKeepingPrefixes = setOf("по", "най")
 
@@ -37,6 +39,26 @@ object TextCleaner {
             paragraph = false
         }
         return result
+    }
+
+    /**
+     * Text from the recognizer of scanned pages, in the form of PDF page text: the recognizer separates
+     * paragraphs with an empty line, the builder wants [PARAGRAPH_MARK] in front of their first line.
+     */
+    fun fromRecognized(recognized: String): String {
+        val out = StringBuilder()
+        var paragraph = true
+        for (line in recognized.lineSequence()) {
+            if (line.isBlank()) {
+                paragraph = true
+                continue
+            }
+            if (paragraph) out.append(PARAGRAPH_MARK)
+            // The long dash of dialogue comes back as one or two hyphens standing alone.
+            out.append(line.trim().replace(looseHyphens, "$1—")).append('\n')
+            paragraph = false
+        }
+        return out.toString()
     }
 
     /** Cleans the lines of one page into a single line of prose. */
