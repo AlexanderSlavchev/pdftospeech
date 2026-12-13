@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -71,7 +73,7 @@ internal val THEMES = listOf("system" to "Като на телефона", "ligh
  * All settings in one place: the voice and the way it reads (melody, pauses, accents, pitch), speed,
  * the look of the text, and the reader's corrections of how words are said.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(reader: ReaderController, playing: Boolean, onDismiss: () -> Unit) {
     val rate by reader.rate.collectAsStateWithLifecycle()
@@ -123,7 +125,8 @@ fun SettingsSheet(reader: ReaderController, playing: Boolean, onDismiss: () -> U
 
             HorizontalDivider(Modifier.padding(vertical = 14.dp))
             Text("Начин на четене", style = MaterialTheme.typography.titleMedium)
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // On several rows, so that no style hides beyond the edge of the screen.
+            FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PRESETS.forEach { preset ->
                     FilterChip(
                         selected = style.matches(preset.style),
