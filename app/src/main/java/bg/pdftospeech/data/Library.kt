@@ -82,12 +82,16 @@ class Library(context: Context) {
             pauses = prefs.getFloat("style_pauses", 1f),
             energy = prefs.getFloat("style_energy", 1f),
             pitch = prefs.getFloat("style_pitch", 0f),
+            depth = prefs.getFloat("style_depth", 0f),
+            tempo = prefs.getFloat("style_tempo", 1f),
         )
         set(value) = prefs.edit()
             .putFloat("style_intonation", value.intonation)
             .putFloat("style_pauses", value.pauses)
             .putFloat("style_energy", value.energy)
             .putFloat("style_pitch", value.pitch)
+            .putFloat("style_depth", value.depth)
+            .putFloat("style_tempo", value.tempo)
             .apply()
 
     /** Stress corrections: lower-case word -> position of the stressed vowel in it. */

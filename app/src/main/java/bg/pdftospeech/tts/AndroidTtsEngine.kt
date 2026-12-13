@@ -29,6 +29,7 @@ class AndroidTtsEngine(context: Context, private val preferredVoice: String?) : 
     private var generation = 0
     private var rate = 1.0f
     private var pitch = 1.0f
+    private var tempo = 1f
     private var released = false
 
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { result ->
@@ -100,7 +101,7 @@ class AndroidTtsEngine(context: Context, private val preferredVoice: String?) : 
                 mode = TextToSpeech.QUEUE_ADD
             }
             // The system engine takes tempo and pitch as they are at the moment a sentence is handed to it.
-            tts.setSpeechRate(rate * delivery.rate)
+            tts.setSpeechRate(rate * tempo * delivery.rate)
             tts.setPitch(pitch * Math.pow(2.0, delivery.pitch / 12.0).toFloat())
             val spoken = tts.speak(text, mode, params, "$generation:$id")
             if (delivery.after > 0) tts.playSilentUtterance(delivery.after.toLong(), TextToSpeech.QUEUE_ADD, "$generation:after")
@@ -119,11 +120,12 @@ class AndroidTtsEngine(context: Context, private val preferredVoice: String?) : 
 
     override fun setRate(rate: Float) {
         this.rate = rate
-        if (_status.value == EngineStatus.READY) tts.setSpeechRate(rate)
+        if (_status.value == EngineStatus.READY) tts.setSpeechRate(rate * tempo)
     }
 
     override fun setStyle(style: SpeechStyle) {
-        pitch = Math.pow(2.0, style.pitch / 12.0).toFloat()
+        pitch = Math.pow(2.0, (style.pitch - style.depth) / 12.0).toFloat()
+        tempo = style.tempo
         if (_status.value == EngineStatus.READY) tts.setPitch(pitch)
     }
 

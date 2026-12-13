@@ -47,7 +47,8 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private class Preset(val name: String, val style: SpeechStyle)
+/** [whole]: the preset also sets how low the voice is, and goes with the man's voice. */
+private class Preset(val name: String, val style: SpeechStyle, val whole: Boolean = false)
 
 /** Ready-made ways of reading; the pitch of the voice is a personal taste and is left as the reader set it. */
 private val PRESETS = listOf(
@@ -56,10 +57,13 @@ private val PRESETS = listOf(
     Preset("Изразително", SpeechStyle(intonation = 1.4f, pauses = 1.15f, energy = 1.25f)),
     Preset("Спокойно", SpeechStyle(intonation = 0.85f, pauses = 1.5f, energy = 0.85f)),
     Preset("Равно", SpeechStyle(intonation = 0.65f, pauses = 1f, energy = 0.8f)),
+    // The narrator of film trailers: a dark low voice, slow, with weight on every phrase and long stops.
+    Preset("Филмов диктор", SpeechStyle(intonation = 0.9f, pauses = 1.6f, energy = 1.3f, pitch = -1.5f, depth = 2.5f, tempo = 0.9f), whole = true),
 )
 
 private fun SpeechStyle.matches(other: SpeechStyle) =
-    abs(intonation - other.intonation) < 0.01f && abs(pauses - other.pauses) < 0.01f && abs(energy - other.energy) < 0.01f
+    abs(intonation - other.intonation) < 0.01f && abs(pauses - other.pauses) < 0.01f && abs(energy - other.energy) < 0.01f &&
+        abs(tempo - other.tempo) < 0.01f
 
 internal val THEMES = listOf("system" to "Като на телефона", "light" to "Светла", "dark" to "Тъмна", "sepia" to "Сепия")
 
@@ -123,7 +127,16 @@ fun SettingsSheet(reader: ReaderController, playing: Boolean, onDismiss: () -> U
                 PRESETS.forEach { preset ->
                     FilterChip(
                         selected = style.matches(preset.style),
-                        onClick = { apply(preset.style.copy(pitch = style.pitch)) },
+                        onClick = {
+                            if (preset.whole) {
+                                if (neural) reader.setVoice(ReaderController.NEURAL + "man")
+                                apply(preset.style)
+                            } else {
+                                // Coming back from a preset that changed the voice itself, the voice is the reader's own again.
+                                val own = PRESETS.none { it.whole && style.matches(it.style) }
+                                apply(preset.style.copy(pitch = if (own) style.pitch else 0f, depth = if (own) style.depth else 0f))
+                            }
+                        },
                         label = { Text(preset.name) },
                     )
                 }
@@ -156,6 +169,12 @@ fun SettingsSheet(reader: ReaderController, playing: Boolean, onDismiss: () -> U
                 "по-нисък", "по-висок",
                 style.pitch, -3f..3f, enabled = true,
                 onChange = { style = style.copy(pitch = it.step(0.5f)) }, onDone = { apply(style) },
+            )
+            StyleSlider(
+                "Плътност на гласа", String.format(Locale.ROOT, "%.1f", style.depth).replace("0.0", "0"),
+                "както е", "по-плътен и тъмен",
+                style.depth, 0f..4f, enabled = neural,
+                onChange = { style = style.copy(depth = it.step(0.5f)) }, onDone = { apply(style) },
             )
             Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { reader.playSample() }) { Text("Чуй пример") }

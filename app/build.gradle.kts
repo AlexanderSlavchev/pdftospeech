@@ -12,8 +12,8 @@ android {
         applicationId = "bg.pdftospeech"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.10.0"
+        versionCode = 12
+        versionName = "0.10.1"
         ndk {
             // The speech runtime ships native code per processor type; phones are ARM.
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

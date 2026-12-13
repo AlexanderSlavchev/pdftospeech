@@ -12,10 +12,21 @@ data class VoiceOption(val id: String, val label: String)
  *
  * @param intonation how far the melody rises and falls
  * @param pauses length of the pauses at punctuation and between sentences
+ * @param depth see the property
+ * @param tempo see the property
  * @param energy how strongly loud and quiet places differ
  * @param pitch the whole voice lower or higher, in semitones
  */
-data class SpeechStyle(val intonation: Float = 1f, val pauses: Float = 1f, val energy: Float = 1f, val pitch: Float = 0f)
+data class SpeechStyle(
+    val intonation: Float = 1f,
+    val pauses: Float = 1f,
+    val energy: Float = 1f,
+    val pitch: Float = 0f,
+    /** How much darker the voice itself is made, in semitones: the whole sound is lowered, as if a larger person spoke. */
+    val depth: Float = 0f,
+    /** The style's own tempo, next to the speed the reader chose: below 1 slower. */
+    val tempo: Float = 1f,
+)
 
 interface SpeechListener {
     fun onStart(id: Int)

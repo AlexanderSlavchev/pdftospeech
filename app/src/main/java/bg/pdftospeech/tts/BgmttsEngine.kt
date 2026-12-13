@@ -105,7 +105,7 @@ class BgmttsEngine(context: Context) : SpeechEngine {
             energy = style.energy * delivery.energy,
             pauses = style.pauses,
         )
-        val voiceSound = engine.synthesize(text, voice, (speed * delivery.rate).coerceIn(0.5f, MODEL_MAX_SPEED), manner)
+        val voiceSound = engine.synthesize(text, voice, (speed * delivery.rate * tempo).coerceIn(0.5f, MODEL_MAX_SPEED), manner)
         return if (after.isEmpty()) voiceSound else voiceSound + after
     }
 
@@ -113,7 +113,8 @@ class BgmttsEngine(context: Context) : SpeechEngine {
         if (gen != generation) return
         try {
             val out = track ?: createTrack().also { track = it }
-            out.playbackParams = PlaybackParams().setPitch(1f).setSpeed(playerSpeed(rate))
+            // Lowering the pitch in the player lowers the whole sound, resonances and all: the voice turns darker, not just lower.
+            out.playbackParams = PlaybackParams().setPitch(Math.pow(2.0, -depth.coerceIn(0f, 6f) / 12.0).toFloat()).setSpeed(playerSpeed(rate))
             out.setVolume(volume)
             out.play()
             // The pause before a sentence belongs to it, but the reader's eye moves on only when the voice does.
@@ -181,7 +182,15 @@ class BgmttsEngine(context: Context) : SpeechEngine {
 
     override fun setStyle(style: SpeechStyle) {
         this.style = Bgmtts.Style(intonation = style.intonation, pitch = style.pitch, energy = style.energy, pauses = style.pauses)
+        depth = style.depth
+        tempo = style.tempo
     }
+
+    @Volatile
+    private var depth = 0f
+
+    @Volatile
+    private var tempo = 1f
 
     @Volatile
     private var musicTerms = true
